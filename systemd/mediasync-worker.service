@@ -1,0 +1,22 @@
+[Unit]
+Description=MediaSync processing worker
+After=network.target
+
+[Service]
+Type=simple
+User=mediasync
+Group=mediasync
+WorkingDirectory=/opt/mediasync
+Environment=MEDIASYNC_DB=/var/lib/mediasync/mediasync.sqlite3
+Environment=MEDIASYNC_POLL_SECONDS=2
+ExecStart=/opt/mediasync/.venv/bin/python -m mediasync.workers.runner
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mediasync /var/log/mediasync
+
+[Install]
+WantedBy=multi-user.target

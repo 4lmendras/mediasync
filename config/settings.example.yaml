@@ -1,0 +1,30 @@
+app:
+  # Set to a specific LAN interface address on the server after installation.
+  bind_host: 127.0.0.1
+  port: 8080
+  trusted_hosts: ["localhost", "127.0.0.1"]
+database:
+  url: sqlite:///var/data/mediasync.sqlite3
+paths:
+  incoming: var/incoming
+  work: var/work
+  completed: var/output/completed
+  review: var/output/review
+  failed: var/output/failed
+  logs: var/logs
+worker:
+  poll_seconds: 2
+  max_active_jobs: 1
+policy:
+  review_mode: manual
+  audio_preference: preserve_original_ac3
+  subtitles_source: same_secondary_file_as_audio
+  preserve_all_source_tracks: true
+  require_mux_approval: true
+tools:
+  redsync_binary: null # configured after inspecting the installed release
+  ffmpeg: ffmpeg
+  ffprobe: ffprobe
+  mkvmerge: mkvmerge
+  mkvextract: mkvextract
+  mediainfo: mediainfo

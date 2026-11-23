@@ -1,0 +1,24 @@
+[Unit]
+Description=MediaSync LAN API
+After=network.target
+
+[Service]
+Type=simple
+User=mediasync
+Group=mediasync
+WorkingDirectory=/opt/mediasync
+Environment=MEDIASYNC_DB=/var/lib/mediasync/mediasync.sqlite3
+# Set MEDIASYNC_HOST to the server's LAN interface address after deployment.
+Environment=MEDIASYNC_HOST=127.0.0.1
+Environment=MEDIASYNC_PORT=8080
+ExecStart=/opt/mediasync/.venv/bin/python -m mediasync.api
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mediasync /var/log/mediasync
+
+[Install]
+WantedBy=multi-user.target

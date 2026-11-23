@@ -1,0 +1,60 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    image: mediasync-api:local
+    container_name: mediasync-api
+    command: ["-m", "mediasync.api"]
+    environment:
+      MEDIASYNC_HOST: 0.0.0.0
+      MEDIASYNC_PORT: 8080
+      MEDIASYNC_DB: /data/mediasync.sqlite3
+    ports:
+      # Defaults to loopback; set MEDIASYNC_BIND_IP to the server's LAN IP for LAN access.
+      - "${MEDIASYNC_BIND_IP:-127.0.0.1}:8080:8080"
+    volumes:
+      - ./var/data:/data
+      - ./var/work:/work
+      - ./var/output:/output
+      - ./var/logs:/logs
+    healthcheck:
+      test: ["CMD", "/opt/mediasync/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+
+  worker:
+    profiles: ["worker"]
+    build:
+      context: .
+      target: worker
+      args:
+        REDSYNC_VERSION: ${REDSYNC_VERSION:-v0.2.2}
+    image: mediasync-worker:local
+    container_name: mediasync-worker
+    command: ["-m", "mediasync.workers.runner"]
+    environment:
+      MEDIASYNC_DB: /data/mediasync.sqlite3
+      MEDIASYNC_WORKER_ENABLED: "false"
+    volumes:
+      - ./var/data:/data
+      - ./var/work:/work
+      - ./var/output:/output
+      - ./var/logs:/logs
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true

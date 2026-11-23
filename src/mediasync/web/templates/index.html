@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MediaSync</title><link rel="stylesheet" href="/static/app.css">
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+</head>
+<body>
+  <header><h1>MediaSync</h1><p>Cola local · revisión manual habilitada</p></header>
+  <main>
+    <section class="panel"><h2>Nuevo trabajo</h2>
+      <p class="notice">Esqueleto inicial: los trabajos se guardan, pero el procesamiento está deshabilitado.</p>
+      <form method="post" action="/jobs">
+        <label>Archivo de referencia <input name="reference_path" required placeholder="Ruta en el servidor"></label>
+        <label>Archivo secundario (audio y subtítulos) <input name="secondary_path" required placeholder="Ruta en el servidor"></label>
+        <button type="submit">Añadir a la cola</button>
+      </form>
+    </section>
+    <section class="panel"><h2>Trabajos</h2>
+      <table><thead><tr><th>Estado</th><th>Referencia</th><th>Secundario</th><th>Etapa</th><th>Decisión</th></tr></thead><tbody>
+      {% for job in jobs %}<tr><td><span class="state">{{ job.state.value }}</span></td><td>{{ job.reference_path }}</td><td>{{ job.secondary_path }}</td><td>{{ job.stage }}</td><td>
+        {% if job.state.value in ["awaiting_review", "ready_for_approval"] %}
+        <form method="post" action="/jobs/{{ job.id }}/decision" class="decision">
+          <select name="decision"><option value="approve_sync">Aprobar sincronización</option><option value="retry_sync">Reintentar</option><option value="reject">Rechazar</option><option value="approve_mux">Aprobar multiplexado</option></select>
+          <input name="note" placeholder="Nota opcional"><button>Guardar</button>
+        </form>
+        {% else %}—{% endif %}</td></tr>
+      {% else %}<tr><td colspan="5">Todavía no hay trabajos.</td></tr>{% endfor %}
+      </tbody></table>
+    </section>
+  </main>
+</body></html>

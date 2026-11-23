@@ -1,0 +1,1 @@
+"""MediaSync application scaffold."""
