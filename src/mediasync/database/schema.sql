@@ -20,3 +20,15 @@ CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), kind TEXT NOT NULL,
   actor TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS arr_webhook_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_app TEXT NOT NULL CHECK(source_app IN ('radarr', 'sonarr')),
+  source_role TEXT NOT NULL CHECK(source_role IN ('library', 'upgrade')),
+  payload_hash TEXT NOT NULL,
+  event_type TEXT NOT NULL DEFAULT 'unknown',
+  received_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  UNIQUE(source_app, source_role, payload_hash)
+);
+CREATE INDEX IF NOT EXISTS arr_webhook_events_received
+  ON arr_webhook_events(received_at DESC);

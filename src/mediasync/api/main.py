@@ -1,3 +1,5 @@
+import hmac
+import json
 import os
 from pathlib import Path
 
@@ -29,6 +31,30 @@ class BatchItem(BaseModel):
 @app.get("/health")
 def health():
     return {"status": "ok", "processing_enabled": False}
+
+
+@app.post("/integrations/{source_app}/{source_role}/{token}", status_code=202)
+async def receive_arr_webhook(source_app: str, source_role: str, token: str, request: Request):
+    """Accept and persist Arr notification payloads without opening media files."""
+    if source_app not in {"radarr", "sonarr"} or source_role not in {"library", "upgrade"}:
+        raise HTTPException(404, "not found")
+    expected = os.getenv(f"MEDIASYNC_WEBHOOK_{source_role.upper()}_TOKEN", "")
+    if not expected or not hmac.compare_digest(token, expected):
+        raise HTTPException(404, "not found")
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > 1_048_576:
+        raise HTTPException(413, "payload too large")
+    raw = await request.body()
+    if len(raw) > 1_048_576:
+        raise HTTPException(413, "payload too large")
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(400, "expected a JSON payload") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "expected a JSON object")
+    result = repo.record_arr_webhook(source_app, source_role, payload)
+    return {"status": "accepted", **result}
 
 
 @app.get("/api/jobs")

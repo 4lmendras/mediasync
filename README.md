@@ -1,6 +1,6 @@
 # MediaSync — esqueleto inicial
 
-Base de proyecto para Ubuntu Server. El flujo de biblioteca queda configurado como dos fuentes de solo lectura (`biblioteca` y `upgrade`); esta entrega todavía **no detecta resoluciones, recibe webhooks ni procesa o sustituye medios**.
+Base de proyecto para Ubuntu Server. El flujo de biblioteca queda configurado como dos fuentes de solo lectura (`biblioteca` y `upgrade`); esta entrega ya captura webhooks Radarr/Sonarr en SQLite, pero todavía **no detecta resoluciones, procesa ni sustituye medios**.
 
 ## Arquitectura
 

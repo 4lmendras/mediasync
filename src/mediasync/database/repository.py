@@ -1,4 +1,5 @@
 """SQLite repository; transaction-safe job claim and state transitions."""
+import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -97,3 +98,22 @@ class SQLiteJobRepository:
         with self._connect() as c:
             c.execute("INSERT INTO events(job_id,created_at,stage,message,progress,details_json) VALUES(?,?,?,?,?,?)",
                       (job_id, datetime.now(timezone.utc).isoformat(), event.stage, event.message, event.progress, json.dumps(event.details or {})))
+
+    def record_arr_webhook(self, source_app: str, source_role: str, payload: dict):
+        """Persist a webhook once; identical retries from Arr are idempotent."""
+        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        event_type = str(payload.get("eventType") or payload.get("event_type") or "unknown")
+        received_at = datetime.now(timezone.utc).isoformat()
+        with self._connect() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO arr_webhook_events"
+                "(source_app,source_role,payload_hash,event_type,received_at,payload_json) "
+                "VALUES(?,?,?,?,?,?)",
+                (source_app, source_role, payload_hash, event_type, received_at, payload_json),
+            )
+            row = c.execute(
+                "SELECT id FROM arr_webhook_events WHERE source_app=? AND source_role=? AND payload_hash=?",
+                (source_app, source_role, payload_hash),
+            ).fetchone()
+        return {"id": row["id"], "duplicate": cur.rowcount == 0, "event_type": event_type}

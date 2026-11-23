@@ -25,7 +25,7 @@ La carpeta `upgrade` debe estar en el mismo filesystem que `biblioteca` para que
 
 Mantén la instancia actual como propietaria de la biblioteca en castellano. Configura una segunda instancia por tipo de contenido (una Radarr HD y/o una Sonarr HD) para seleccionar las fuentes de alta calidad y usar `/mnt/storage/upgrade` como raíz. No hace falta crear una instancia por cada idioma: el idioma de las pistas se decide al inspeccionar los archivos y las pistas españolas se obtienen normalmente del mismo archivo de biblioteca.
 
-En cada aplicación, configura una notificación webhook al importar y al mejorar. Aún no hay receptores webhook en MediaSync, así que no apuntes estas notificaciones a una ruta inventada ni actives automatización. En la fase siguiente se implementará el receptor con validación de firma/secreto, idempotencia y mapeo de rutas según el payload real de cada *Arr.
+En cada aplicación, configura las notificaciones webhook de importación en la URL de captura descrita al final de esta guía. La API valida el token de rol y almacena el JSON de forma idempotente; todavía no interpreta las rutas ni activa automatizaciones. El mapeo se añadirá cuando revisemos los payloads de tus versiones de *Arr.
 
 Para limitar diferencias de rutas, es recomendable que Radarr/Sonarr y el cliente de descargas compartan un montaje de host consistente, por ejemplo `/mnt/storage:/storage`, y que los dos *Arr vean las raíces como `/storage/biblioteca` y `/storage/upgrade`. MediaSync mantiene sus propias rutas de contenedor y requerirá un mapeador explícito desde las rutas notificadas.
 
@@ -48,7 +48,7 @@ El segundo comando solo es necesario si el perfil `worker` está en uso. El work
 
 ## Pendiente antes de automatizar
 
-- Receptor de webhooks Radarr/Sonarr con payloads comprobados contra las versiones instaladas.
+- Inspección de payloads de webhooks contra las versiones instaladas y extracción validada de identidad/rutas.
 - Mapeo de eventos a identidad y rutas internas; deduplicación y control de importaciones repetidas.
 - Evaluación de resolución y del estado de ambas fuentes.
 - Integración real del adaptador RedSync y análisis de pistas.
@@ -57,3 +57,25 @@ El segundo comando solo es necesario si el perfil `worker` está en uso. El work
 - Sustitución con staging, respaldo, chequeo de cambios concurrentes, rollback y rescan de *Arr.
 
 Hasta completar esos puntos, la configuración solo concede acceso de lectura a las rutas y la API no debe ejecutar acciones sobre ellas.
+
+
+## Recepción de webhooks (captura inicial)
+
+MediaSync expone endpoints de captura para ambas aplicaciones y roles:
+
+- `POST /integrations/radarr/library/<token>`
+
+- `POST /integrations/radarr/upgrade/<token>`
+
+- `POST /integrations/sonarr/library/<token>`
+
+- `POST /integrations/sonarr/upgrade/<token>`
+
+
+Genera dos secretos distintos con `openssl rand -hex 32`, guárdalos en el `.env` del despliegue y recrea la API. Configura la URL correspondiente en cada notificación de *Arr. La dirección debe ser accesible desde esos contenedores. No reutilices el token de biblioteca para la instancia de upgrade.
+
+
+Cada JSON se guarda en SQLite con aplicación, rol, hora, tipo de evento y hash. Reintentos de payloads idénticos se reconocen como duplicados. El tamaño máximo es 1 MiB. Se responde 404 si el token no está configurado o no coincide. Los access logs de Uvicorn están desactivados porque el token forma parte de la URL.
+
+
+Esta etapa no interpreta los detalles del payload, no abre rutas, no empareja contenido y no encola trabajos. Después de recibir notificaciones de prueba, se inspeccionarán los campos para implementar la extracción de IDs y el mapeo de rutas compatible con las versiones instaladas.
