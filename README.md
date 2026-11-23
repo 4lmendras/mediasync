@@ -1,6 +1,6 @@
 # MediaSync — esqueleto inicial
 
-Base de proyecto para Ubuntu Server. Esta entrega define componentes, persistencia y contratos; todavía **no procesa medios** ni decide ubicaciones de biblioteca.
+Base de proyecto para Ubuntu Server. El flujo de biblioteca queda configurado como dos fuentes de solo lectura (`biblioteca` y `upgrade`); esta entrega todavía **no detecta resoluciones, recibe webhooks ni procesa o sustituye medios**.
 
 ## Arquitectura
 
@@ -10,6 +10,7 @@ Base de proyecto para Ubuntu Server. Esta entrega define componentes, persistenc
 - `engines.redsync`: frontera encapsulada; no contiene llamadas ni flags inventados.
 - `services`: contratos de inspección, validación y multiplexado aún no implementados.
 - `web`: interfaz HTMX inicial para consultar estados y resolver revisiones.
+- Fuentes: `/mnt/storage/biblioteca` (versión actual con castellano) y `/mnt/storage/upgrade` (importación HD temporal), montadas como `/media/library` y `/media/upgrade` dentro de los contenedores.
 
 El diseño prevé que los trabajos dudosos transiten a `awaiting_review` y que el worker espere una decisión explícita. El multiplexado requerirá aprobación y conservará las pistas originales. Una recodificación nunca debe reemplazar silenciosamente la pista AC3 de entrada.
 
@@ -20,7 +21,7 @@ mediasync/
 ├── config/settings.example.yaml
 ├── Dockerfile
 ├── compose.yaml
-├── docs/{architecture,contracts,installation,redsync-adapter}.md
+├── docs/{architecture,contracts,installation,redsync-adapter,upgrade-workflow}.md
 ├── systemd/{mediasync-api,mediasync-worker}.service
 ├── src/mediasync/{api,core,database,engines,services,web,workers}/
 ├── var/{data,incoming,work,output,logs}/   # directorios vacíos, ignorados por git
@@ -32,7 +33,7 @@ El host de escucha viene ligado a loopback; para acceder desde LAN, cambia `MEDI
 
 ## Arranque con Docker
 
-Consulta `docs/docker.md`. Compose usa una variante Debian Slim ligera para la API y define el worker multimedia como servicio separado opcional. Ese worker compila e incluye RedSync `v0.2.2` desde su release upstream fijada. SQLite, temporales, resultados y logs quedan en `var/` del proyecto. El puerto se publica por defecto solo en loopback; se cambia a una IP LAN explícita en `.env` cuando el firewall esté preparado.
+Consulta `docs/docker.md`. Compose usa Debian Slim para la API y define el worker multimedia como servicio separado opcional. Ese worker compila e incluye RedSync `v0.2.2`. SQLite, temporales, resultados y logs quedan en `var/` del proyecto. Las fuentes de medios se configuran con `MEDIASYNC_LIBRARY_HOST` y `MEDIASYNC_UPGRADE_HOST` en `.env`; el puerto se publica por defecto solo en loopback.
 
 El worker permanece inactivo y no reclama ni modifica trabajos. Aunque RedSync está dentro de la imagen del worker, el adaptador de MediaSync no lo invoca todavía.
 

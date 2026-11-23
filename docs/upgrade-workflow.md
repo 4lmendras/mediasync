@@ -1,0 +1,59 @@
+# Flujo de actualización de biblioteca
+
+## Carpetas y responsabilidades
+
+| Rol | Ruta del host | Contenido | Acceso de MediaSync |
+| --- | --- | --- | --- |
+| Biblioteca | `/mnt/storage/biblioteca` | Archivo actual administrado por la instancia *Arr principal; ya contiene castellano | Solo lectura: `/media/library` |
+| Upgrade | `/mnt/storage/upgrade` | Copia de mayor calidad importada por la instancia *Arr secundaria | Solo lectura: `/media/upgrade` |
+| Descargas | `/mnt/storage/descargas` | Archivos brutos/incompletos del cliente de descarga | Sin montar en MediaSync |
+
+La carpeta `upgrade` debe estar en el mismo filesystem que `biblioteca` para que la futura sustitución atómica y el respaldo sean posibles sin copiar varios gigabytes entre volúmenes. Puede contener otro audio, pero su video debe ser al menos 1080p. No se debe asumir que los dos nombres de archivo coinciden.
+
+## Flujo objetivo
+
+1. La instancia principal de Radarr/Sonarr importa y administra la versión castellana en `biblioteca`.
+2. MediaSync identifica los archivos por ID de título: ID de película en Radarr; ID de serie más temporada y episodio en Sonarr. El nombre/ruta no es una identidad fiable.
+3. Si el archivo de biblioteca está por debajo del umbral configurado, se solicita o busca una versión de calidad alta mediante una instancia *Arr con raíz `upgrade`.
+4. MediaSync espera a que la instancia secundaria confirme una importación completa. Comprueba la identidad y la resolución real con FFprobe/MediaInfo, no solo el nombre del release. Si el archivo no cumple el umbral o el emparejamiento es ambiguo, lo pone en revisión.
+5. RedSync alinea las pistas de audio/subtítulos castellanos desde la fuente actual de biblioteca con el video HD de upgrade. Una corrección de sincronía dudosa espera decisión manual. Si hiciera falta recodificar, conserva AC3 original y añade una pista alternativa; no la reemplaza en silencio.
+6. Se genera un candidato en staging y se presenta en la web. La multiplexación final requiere aprobación explícita y conserva todas las pistas originales relevantes.
+7. Tras otra aprobación explícita, la operación futura verifica que el archivo de biblioteca no cambió desde su inspección, crea un respaldo, reemplaza de forma atómica y solicita a la instancia *Arr principal una actualización/rescan. Si falla la actualización, restaura el original.
+8. La instancia secundaria puede borrar su copia de `upgrade` únicamente después de confirmar que MediaSync terminó y que la biblioteca principal reconoce el resultado.
+
+## Organización de Radarr/Sonarr
+
+Mantén la instancia actual como propietaria de la biblioteca en castellano. Configura una segunda instancia por tipo de contenido (una Radarr HD y/o una Sonarr HD) para seleccionar las fuentes de alta calidad y usar `/mnt/storage/upgrade` como raíz. No hace falta crear una instancia por cada idioma: el idioma de las pistas se decide al inspeccionar los archivos y las pistas españolas se obtienen normalmente del mismo archivo de biblioteca.
+
+En cada aplicación, configura una notificación webhook al importar y al mejorar. Aún no hay receptores webhook en MediaSync, así que no apuntes estas notificaciones a una ruta inventada ni actives automatización. En la fase siguiente se implementará el receptor con validación de firma/secreto, idempotencia y mapeo de rutas según el payload real de cada *Arr.
+
+Para limitar diferencias de rutas, es recomendable que Radarr/Sonarr y el cliente de descargas compartan un montaje de host consistente, por ejemplo `/mnt/storage:/storage`, y que los dos *Arr vean las raíces como `/storage/biblioteca` y `/storage/upgrade`. MediaSync mantiene sus propias rutas de contenedor y requerirá un mapeador explícito desde las rutas notificadas.
+
+## Preparar el host
+
+Antes de iniciar Compose, comprueba que ambos directorios existen. Si no existe todavía la carpeta temporal:
+
+```sh
+sudo mkdir -p /mnt/storage/upgrade
+```
+
+Si el usuario del contenedor no puede leer los archivos, corrige permisos/grupos en el host para permitir lectura; no des permisos de escritura a MediaSync. Después recrea los servicios para aplicar los bind mounts:
+
+```sh
+docker compose up -d --build --force-recreate api
+docker compose --profile worker up -d --build --force-recreate worker
+```
+
+El segundo comando solo es necesario si el perfil `worker` está en uso. El worker seguirá sin procesar trabajos en esta etapa.
+
+## Pendiente antes de automatizar
+
+- Receptor de webhooks Radarr/Sonarr con payloads comprobados contra las versiones instaladas.
+- Mapeo de eventos a identidad y rutas internas; deduplicación y control de importaciones repetidas.
+- Evaluación de resolución y del estado de ambas fuentes.
+- Integración real del adaptador RedSync y análisis de pistas.
+- Interfaz de revisión para escuchar/comparar muestras y aprobar etapas.
+- Multiplexación preservando pistas y AC3 original.
+- Sustitución con staging, respaldo, chequeo de cambios concurrentes, rollback y rescan de *Arr.
+
+Hasta completar esos puntos, la configuración solo concede acceso de lectura a las rutas y la API no debe ejecutar acciones sobre ellas.

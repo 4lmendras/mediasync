@@ -7,19 +7,35 @@ services:
     container_name: mediasync-api
     command: ["-m", "mediasync.api"]
     environment:
+      # Uvicorn must listen on all container interfaces; the host-side address
+      # is restricted independently by the published port mapping below.
       MEDIASYNC_HOST: 0.0.0.0
-      MEDIASYNC_PORT: 8080
+      MEDIASYNC_PORT: ${MEDIASYNC_PORT:-8080}
       MEDIASYNC_DB: /data/mediasync.sqlite3
     ports:
       # Defaults to loopback; set MEDIASYNC_BIND_IP to the server's LAN IP for LAN access.
-      - "${MEDIASYNC_BIND_IP:-127.0.0.1}:8080:8080"
+      - "${MEDIASYNC_BIND_IP:-127.0.0.1}:${MEDIASYNC_BIND_PORT:-8080}:${MEDIASYNC_PORT:-8080}"
     volumes:
       - ./var/data:/data
       - ./var/work:/work
       - ./var/output:/output
       - ./var/logs:/logs
+      # Host source directories are deliberately read-only. The API/worker see
+      # stable library imports, never the downloader's raw/incomplete folder.
+      - type: bind
+        source: ${MEDIASYNC_LIBRARY_HOST:-/mnt/storage/biblioteca}
+        target: /media/library
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIASYNC_UPGRADE_HOST:-/mnt/storage/upgrade}
+        target: /media/upgrade
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
-      test: ["CMD", "/opt/mediasync/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      test: ["CMD", "/opt/mediasync/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${MEDIASYNC_PORT:-8080}/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -49,6 +65,18 @@ services:
       - ./var/work:/work
       - ./var/output:/output
       - ./var/logs:/logs
+      - type: bind
+        source: ${MEDIASYNC_LIBRARY_HOST:-/mnt/storage/biblioteca}
+        target: /media/library
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIASYNC_UPGRADE_HOST:-/mnt/storage/upgrade}
+        target: /media/upgrade
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       api:
         condition: service_healthy

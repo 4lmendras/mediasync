@@ -12,6 +12,16 @@ paths:
   review: var/output/review
   failed: var/output/failed
   logs: var/logs
+  # Container paths. Both source mounts are read-only in compose.yaml.
+  library: /media/library
+  upgrade: /media/upgrade
+workflow:
+  minimum_upgrade_height: 1080
+  library_role: spanish_library
+  upgrade_role: higher_quality_source
+  pair_by: arr_media_identity # movie ID for Radarr; series+season+episode for Sonarr
+  require_manual_mux_approval: true
+  replace_library_after_approval: false # enable only after transactional replacement is implemented
 worker:
   poll_seconds: 2
   max_active_jobs: 1
