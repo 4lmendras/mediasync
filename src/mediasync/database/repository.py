@@ -7,6 +7,7 @@ from pathlib import Path
 
 from mediasync.core.contracts import CreateJob, ProgressEvent
 from mediasync.core.models import Job, JobState, ReviewDecision
+from mediasync.integrations.arr import normalize_arr_payload
 
 
 class SQLiteJobRepository:
@@ -16,6 +17,7 @@ class SQLiteJobRepository:
         with self._connect() as conn:
             schema = Path(__file__).with_name("schema.sql").read_text()
             conn.executescript(schema)
+        self._backfill_arr_media_sources()
 
     def _connect(self):
         conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
@@ -99,13 +101,48 @@ class SQLiteJobRepository:
             c.execute("INSERT INTO events(job_id,created_at,stage,message,progress,details_json) VALUES(?,?,?,?,?,?)",
                       (job_id, datetime.now(timezone.utc).isoformat(), event.stage, event.message, event.progress, json.dumps(event.details or {})))
 
+    def _store_arr_media_sources(self, conn, event_id, source_app, source_role, payload, received_at):
+        for item in normalize_arr_payload(source_app, source_role, payload):
+            conn.execute(
+                "INSERT OR IGNORE INTO arr_media_sources("
+                "webhook_event_id,source_app,source_role,event_type,is_upgrade,media_key,media_type,"
+                "title,year,season_number,episode_number,episode_tvdb_id,arr_path,media_path,"
+                "path_mapping_status,quality,width,height,audio_languages_json,"
+                "subtitle_languages_json,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    event_id, item["source_app"], item["source_role"], item["event_type"],
+                    int(item["is_upgrade"]), item["media_key"], item["media_type"], item["title"],
+                    item["year"], item["season_number"], item["episode_number"],
+                    item["episode_tvdb_id"], item["arr_path"], item["media_path"],
+                    item["path_mapping_status"], item["quality"], item["width"], item["height"],
+                    json.dumps(item["audio_languages"], ensure_ascii=False),
+                    json.dumps(item["subtitle_languages"], ensure_ascii=False), received_at,
+                ),
+            )
+
+    def _backfill_arr_media_sources(self):
+        """Normalize events captured before this table was introduced."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT e.id,e.source_app,e.source_role,e.payload_json,e.received_at "
+                "FROM arr_webhook_events e WHERE NOT EXISTS "
+                "(SELECT 1 FROM arr_media_sources s WHERE s.webhook_event_id=e.id)"
+            ).fetchall()
+            for row in rows:
+                self._store_arr_media_sources(
+                    conn, row["id"], row["source_app"], row["source_role"],
+                    json.loads(row["payload_json"]), row["received_at"],
+                )
+
     def record_arr_webhook(self, source_app: str, source_role: str, payload: dict):
-        """Persist a webhook once; identical retries from Arr are idempotent."""
+        """Persist an Arr webhook and its normalized media entries idempotently."""
         payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
         event_type = str(payload.get("eventType") or payload.get("event_type") or "unknown")
         received_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
             cur = c.execute(
                 "INSERT OR IGNORE INTO arr_webhook_events"
                 "(source_app,source_role,payload_hash,event_type,received_at,payload_json) "
@@ -113,7 +150,29 @@ class SQLiteJobRepository:
                 (source_app, source_role, payload_hash, event_type, received_at, payload_json),
             )
             row = c.execute(
-                "SELECT id FROM arr_webhook_events WHERE source_app=? AND source_role=? AND payload_hash=?",
+                "SELECT id,received_at FROM arr_webhook_events WHERE source_app=? AND source_role=? AND payload_hash=?",
                 (source_app, source_role, payload_hash),
             ).fetchone()
-        return {"id": row["id"], "duplicate": cur.rowcount == 0, "event_type": event_type}
+            self._store_arr_media_sources(
+                c, row["id"], source_app, source_role, payload, row["received_at"],
+            )
+            c.commit()
+        return {
+            "id": row["id"], "duplicate": cur.rowcount == 0, "event_type": event_type,
+            "normalized_count": len(normalize_arr_payload(source_app, source_role, payload)),
+        }
+
+    def list_arr_media_sources(self, limit=100):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM arr_media_sources ORDER BY created_at DESC,id DESC LIMIT ?",
+                (min(max(int(limit), 1), 500),),
+            ).fetchall()
+        results = []
+        for row in rows:
+            item = dict(row)
+            item["is_upgrade"] = bool(item["is_upgrade"])
+            item["audio_languages"] = json.loads(item.pop("audio_languages_json"))
+            item["subtitle_languages"] = json.loads(item.pop("subtitle_languages_json"))
+            results.append(item)
+        return results

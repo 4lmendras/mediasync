@@ -25,9 +25,9 @@ La carpeta `upgrade` debe estar en el mismo filesystem que `biblioteca` para que
 
 Mantén la instancia actual como propietaria de la biblioteca en castellano. Configura una segunda instancia por tipo de contenido (una Radarr HD y/o una Sonarr HD) para seleccionar las fuentes de alta calidad y usar `/mnt/storage/upgrade` como raíz. No hace falta crear una instancia por cada idioma: el idioma de las pistas se decide al inspeccionar los archivos y las pistas españolas se obtienen normalmente del mismo archivo de biblioteca.
 
-En cada aplicación, configura las notificaciones webhook de importación en la URL de captura descrita al final de esta guía. La API valida el token de rol y almacena el JSON de forma idempotente; todavía no interpreta las rutas ni activa automatizaciones. El mapeo se añadirá cuando revisemos los payloads de tus versiones de *Arr.
+En cada aplicación, configura las notificaciones webhook de importación en la URL de captura descrita al final de esta guía. La API valida el token de rol, conserva el JSON original y normaliza la identidad, la ruta importada y las pistas presentes en los payloads observados. Aún no empareja fuentes ni crea trabajos.
 
-Para limitar diferencias de rutas, es recomendable que Radarr/Sonarr y el cliente de descargas compartan un montaje de host consistente, por ejemplo `/mnt/storage:/storage`, y que los dos *Arr vean las raíces como `/storage/biblioteca` y `/storage/upgrade`. MediaSync mantiene sus propias rutas de contenedor y requerirá un mapeador explícito desde las rutas notificadas.
+Para limitar diferencias de rutas, es recomendable que Radarr/Sonarr y el cliente de descargas compartan un montaje de host consistente. El mapeador actual asume que los *Arr ven las raíces como `/data/biblioteca` y `/data/upgrade`; ajusta `MEDIASYNC_ARR_LIBRARY_ROOT` y `MEDIASYNC_ARR_UPGRADE_ROOT` si usan otros prefijos. MediaSync las traduce a `/media/library` y `/media/upgrade`.
 
 ## Preparar el host
 
@@ -48,8 +48,8 @@ El segundo comando solo es necesario si el perfil `worker` está en uso. El work
 
 ## Pendiente antes de automatizar
 
-- Inspección de payloads de webhooks contra las versiones instaladas y extracción validada de identidad/rutas.
-- Mapeo de eventos a identidad y rutas internas; deduplicación y control de importaciones repetidas.
+- Verificar los campos normalizados con más ejemplos y las versiones instaladas de *Arr.
+- Emparejar fuentes por identidad, distinguir eventos de importación y upgrade, y controlar reimportaciones antes de crear trabajos.
 - Evaluación de resolución y del estado de ambas fuentes.
 - Integración real del adaptador RedSync y análisis de pistas.
 - Interfaz de revisión para escuchar/comparar muestras y aprobar etapas.
@@ -78,4 +78,4 @@ Genera dos secretos distintos con `openssl rand -hex 32`, guárdalos en el `.env
 Cada JSON se guarda en SQLite con aplicación, rol, hora, tipo de evento y hash. Reintentos de payloads idénticos se reconocen como duplicados. El tamaño máximo es 1 MiB. Se responde 404 si el token no está configurado o no coincide. Los access logs de Uvicorn están desactivados porque el token forma parte de la URL.
 
 
-Esta etapa no interpreta los detalles del payload, no abre rutas, no empareja contenido y no encola trabajos. Después de recibir notificaciones de prueba, se inspeccionarán los campos para implementar la extracción de IDs y el mapeo de rutas compatible con las versiones instaladas.
+La API normaliza eventos de importación Radarr/Sonarr en `arr_media_sources`: usa TMDb/IMDb para películas y TVDB de serie más temporada/episodio para episodios. Usa `movieFile.path`/`episodeFile.path` y traduce `MEDIASYNC_ARR_LIBRARY_ROOT` a `/media/library` o `MEDIASYNC_ARR_UPGRADE_ROOT` a `/media/upgrade`. Ignora `sourcePath`, que apunta a descargas. Los eventos originales se conservan. La normalización no abre rutas, no crea trabajos ni procesa medios. Consulta los registros normalizados en `GET /api/integrations/sources`.

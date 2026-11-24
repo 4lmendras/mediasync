@@ -32,3 +32,16 @@ CREATE TABLE IF NOT EXISTS arr_webhook_events (
 );
 CREATE INDEX IF NOT EXISTS arr_webhook_events_received
   ON arr_webhook_events(received_at DESC);
+CREATE TABLE IF NOT EXISTS arr_media_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  webhook_event_id INTEGER NOT NULL REFERENCES arr_webhook_events(id) ON DELETE CASCADE,
+  source_app TEXT NOT NULL, source_role TEXT NOT NULL, event_type TEXT NOT NULL,
+  is_upgrade INTEGER NOT NULL DEFAULT 0, media_key TEXT NOT NULL, media_type TEXT NOT NULL,
+  title TEXT, year INTEGER, season_number INTEGER, episode_number INTEGER, episode_tvdb_id TEXT,
+  arr_path TEXT, media_path TEXT, path_mapping_status TEXT NOT NULL, quality TEXT,
+  width INTEGER, height INTEGER, audio_languages_json TEXT NOT NULL DEFAULT '[]',
+  subtitle_languages_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL,
+  UNIQUE(webhook_event_id, media_key)
+);
+CREATE INDEX IF NOT EXISTS arr_media_sources_identity
+  ON arr_media_sources(media_key, source_role, created_at DESC);

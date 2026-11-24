@@ -57,6 +57,11 @@ async def receive_arr_webhook(source_app: str, source_role: str, token: str, req
     return {"status": "accepted", **result}
 
 
+@app.get("/api/integrations/sources")
+def list_arr_sources(limit: int = 100):
+    return repo.list_arr_media_sources(limit)
+
+
 @app.get("/api/jobs")
 def list_jobs():
     return [j.__dict__ | {"state": j.state.value} for j in repo.list()]
