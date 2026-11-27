@@ -5,13 +5,14 @@
 - `GET /health` → estado de disponibilidad; `processing_enabled` permanece `false`.
 - `GET /api/jobs` → lista de trabajos y estado.
 - `GET /api/integrations/sources` y `GET /api/integrations/pairs` → fuentes normalizadas y agrupadas por identidad.
-- `GET /` → inventario persistido de las instancias configuradas; películas como fichas y series con episodios desplegables.
+- `GET /` → resumen de bibliotecas, archivos, parejas, validaciones y estado de las cuatro instancias.
+- `GET /radarr` → catálogo de películas agrupado por identidad externa con estado por instancia.
+- `GET /sonarr` → catálogo de series con episodios agrupados por temporada y estado por instancia.
 - `GET /settings` → opciones de instancias y umbral de calidad, protegido por HTTP Basic con `MEDIASYNC_SETTINGS_PASSWORD`.
 - `POST /settings/connections`, `/settings/general` y `/settings/catalog-sync` → guardar URL/API key cifrada, cambiar altura mínima y sincronizar manualmente el catálogo. Las consultas externas solo usan `GET`.
 - `POST /api/integrations/pairs/{media_key}/validate` → encola una prevalidación manual de solo lectura.
 - `GET /api/integrations/validations` y `GET /api/integrations/validations/{id}` → estado e informe para revisión.
 - `POST /api/jobs?reference_path=…&secondary_path=…` → registra un trabajo (`201`). No abre las rutas.
-- `GET /` → dashboard HTMX.
 - `POST /jobs` → alta desde el formulario.
 - `POST /jobs/{id}/decision` → registra `approve_sync`, `retry_sync`, `reject` o `approve_mux` cuando el trabajo espera decisión.
 

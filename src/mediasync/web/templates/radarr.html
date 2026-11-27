@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Radarr · MediaSync</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+  <header><h1>Radarr</h1><p>Bibliotecas de películas por instancia</p><nav><a href="/">Resumen</a><a class="active" href="/radarr">Radarr</a><a href="/sonarr">Sonarr</a><a href="/settings">Opciones</a></nav></header>
+  <main>
+    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La prevalidación está en cola.{% else %}{{ notice }}{% endif %}</p>{% endif %}
+    <section class="panel"><div class="section-heading"><div><h2>Películas</h2><p>{{ movies|length }} títulos consolidados por TMDB/IMDb, indicando sus fuentes de biblioteca y upgrade.</p></div><a class="button-link" href="/settings">Actualizar catálogo</a></div>
+      <div class="sync-status">{% for instance in instances %}<span class="state {{ instance.state }}">{{ instance.instance_key }} · {{ instance.state }}{% if instance.synced_at %} · {{ instance.synced_at }}{% endif %}{% if instance.message %} · {{ instance.message }}{% endif %}</span>{% else %}<span>Radarr aún no está sincronizado. Configura las instancias desde Opciones.</span>{% endfor %}</div>
+      <div class="catalog-controls"><label>Buscar película<input id="search" type="search" placeholder="Título o año"></label><label>Estado<select id="filter"><option value="all">Todas</option><option value="paired">Con archivo en ambas instancias</option><option value="single">Con archivo en una instancia</option><option value="missing">Sin archivo</option></select></label></div>
+      <div class="pair-list" id="items">{% for movie in movies %}
+        {% set file_count = (1 if movie.library and movie.library.has_file else 0) + (1 if movie.upgrade and movie.upgrade.has_file else 0) %}
+        <article class="pair-card movie-item" data-search="{{ (movie.title ~ ' ' ~ movie.year|string)|lower }}" data-files="{{ file_count }}">
+          <div class="pair-heading"><div><h3>{{ movie.title }}{% if movie.year %} ({{ movie.year }}){% endif %}</h3><code>{{ movie.media_key }}</code></div><span class="state">{% if file_count == 2 %}en biblioteca y upgrade{% elif file_count == 1 %}asociada en una instancia{% else %}sin archivo importado{% endif %}{% if movie.validation_state %} · validación {{ movie.validation_state }}{% endif %}</span></div>
+          <div class="source-grid">{% for role in ["library", "upgrade"] %}{% set source = movie[role] %}<div class="source"><h4>{{ role }}</h4>
+            {% if source %}{% if source.has_file %}<p><strong>{{ source.quality or "calidad desconocida" }}</strong>{% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %}</p><p class="path">{{ source.media_path or source.path }}</p><p>Audio: {{ source.audio_languages|join(", ") if source.audio_languages else "sin datos" }} · Subtítulos: {{ source.subtitle_languages|join(", ") if source.subtitle_languages else "sin datos" }}</p>{% else %}<p>La película está en la instancia, pero todavía no tiene archivo importado.</p>{% endif %}{% else %}<p>No asociada a esta instancia.</p>{% endif %}
+          </div>{% endfor %}</div>
+          {% if movie.pair_available %}<form method="post" action="/pairs/{{ movie.media_key }}/validate"><button type="submit">Solicitar prevalidación</button></form>{% endif %}
+        </article>
+      {% else %}<p>El catálogo está vacío. Configura Radarr en <a href="/settings">Opciones</a> y actualízalo.</p>{% endfor %}</div>
+    </section>
+    <section class="panel"><h2>Informes recientes de películas</h2>{% for validation in validations %}<details class="validation"><summary>#{{ validation.id }} · {{ validation.media_key }} · {{ validation.state }} · {{ validation.updated_at }}</summary>{% if validation.error %}<p class="error">{{ validation.error }}</p>{% endif %}{% if validation.result.review_reasons %}<ul>{% for reason in validation.result.review_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}</details>{% else %}<p>Aún no hay prevalidaciones de películas.</p>{% endfor %}</section>
+  </main>
+  <script>
+    const search = document.getElementById('search'), filter = document.getElementById('filter');
+    const refresh = () => { const q = search.value.trim().toLocaleLowerCase(), mode = filter.value; document.querySelectorAll('.movie-item').forEach((item) => { const n = Number(item.dataset.files); item.hidden = Boolean(q) && !item.dataset.search.includes(q) || mode === 'paired' && n !== 2 || mode === 'single' && n !== 1 || mode === 'missing' && n !== 0; }); };
+    search.addEventListener('input', refresh); filter.addEventListener('change', refresh);
+  </script>
+</body></html>

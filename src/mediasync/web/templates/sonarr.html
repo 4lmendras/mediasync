@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sonarr · MediaSync</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+  <header><h1>Sonarr</h1><p>Bibliotecas de series y episodios por instancia</p><nav><a href="/">Resumen</a><a href="/radarr">Radarr</a><a class="active" href="/sonarr">Sonarr</a><a href="/settings">Opciones</a></nav></header>
+  <main>
+    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La prevalidación está en cola.{% else %}{{ notice }}{% endif %}</p>{% endif %}
+    <section class="panel"><div class="section-heading"><div><h2>Series</h2><p>{{ series|length }} series consolidadas por TVDB/TMDB/IMDb; despliega cada serie para ver temporadas y episodios.</p></div><a class="button-link" href="/settings">Actualizar catálogo</a></div>
+      <div class="sync-status">{% for instance in instances %}<span class="state {{ instance.state }}">{{ instance.instance_key }} · {{ instance.state }}{% if instance.synced_at %} · {{ instance.synced_at }}{% endif %}{% if instance.message %} · {{ instance.message }}{% endif %}</span>{% else %}<span>Sonarr aún no está sincronizado. Configura las instancias desde Opciones.</span>{% endfor %}</div>
+      <div class="catalog-controls"><label>Buscar serie o episodio<input id="search" type="search" placeholder="Título, temporada o número de episodio"></label><label>Estado<select id="filter"><option value="all">Todo</option><option value="paired">Episodios con archivo en ambas instancias</option><option value="single">Episodios con archivo en una instancia</option><option value="missing">Episodios sin archivo</option></select></label></div>
+      <div class="pair-list" id="items">{% for show in series %}
+        <article class="pair-card series-item" data-search="{{ show.title|lower }}">
+          <div class="pair-heading"><div><h3>{{ show.title }}{% if show.year %} ({{ show.year }}){% endif %}</h3><code>{{ show.media_key }}</code></div><span class="state">{{ show.episodes|length }} episodios</span></div>
+          <details class="episode-disclosure"><summary>Desplegar episodios</summary>
+            {% for season, episodes in show.episodes|groupby("season_number") %}<h4>Temporada {{ "%02d"|format(season|int) }}</h4>
+              <div class="episode-list">{% for episode in episodes %}
+                {% set file_count = (1 if episode.library and episode.library.has_file else 0) + (1 if episode.upgrade and episode.upgrade.has_file else 0) %}
+                <article class="episode episode-item" data-files="{{ file_count }}" data-search="{{ (show.title ~ ' ' ~ episode.title ~ ' s' ~ episode.season_number ~ 'e' ~ episode.episode_number)|lower }}">
+                  <div class="pair-heading"><div><strong>S{{ "%02d"|format(episode.season_number|int) }}E{{ "%02d"|format(episode.episode_number|int) }} · {{ episode.title or "Sin título" }}</strong><br><code>{{ episode.media_key }}</code></div><span class="state">{% if file_count == 2 %}en ambas instancias{% elif file_count == 1 %}asociado en una instancia{% else %}sin archivo{% endif %}{% if episode.validation_state %} · validación {{ episode.validation_state }}{% endif %}</span></div>
+                  <div class="source-grid">{% for role in ["library", "upgrade"] %}{% set source = episode[role] %}<div class="source"><h5>{{ role }}</h5>{% if source and source.has_file %}<p><strong>{{ source.quality or "calidad desconocida" }}</strong>{% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %}</p><p class="path">{{ source.media_path or source.path }}</p><p>Audio: {{ source.audio_languages|join(", ") if source.audio_languages else "sin datos" }} · Subtítulos: {{ source.subtitle_languages|join(", ") if source.subtitle_languages else "sin datos" }}</p>{% elif source %}<p>Episodio listado, aún sin archivo importado.</p>{% else %}<p>Sin registro en esta instancia.</p>{% endif %}</div>{% endfor %}</div>
+                  {% if episode.pair_available %}<form method="post" action="/pairs/{{ episode.media_key }}/validate"><button type="submit">Solicitar prevalidación del episodio</button></form>{% endif %}
+                </article>
+              {% endfor %}</div>
+            {% else %}<p>Sin episodios listados.</p>{% endfor %}
+          </details>
+        </article>
+      {% else %}<p>El catálogo está vacío. Configura Sonarr en <a href="/settings">Opciones</a> y actualízalo.</p>{% endfor %}</div>
+    </section>
+    <section class="panel"><h2>Informes recientes de episodios</h2>{% for validation in validations %}<details class="validation"><summary>#{{ validation.id }} · {{ validation.media_key }} · {{ validation.state }} · {{ validation.updated_at }}</summary>{% if validation.error %}<p class="error">{{ validation.error }}</p>{% endif %}{% if validation.result.review_reasons %}<ul>{% for reason in validation.result.review_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}</details>{% else %}<p>Aún no hay prevalidaciones de episodios.</p>{% endfor %}</section>
+  </main>
+  <script>
+    const search = document.getElementById('search'), filter = document.getElementById('filter');
+    const refresh = () => { const q = search.value.trim().toLocaleLowerCase(), mode = filter.value; document.querySelectorAll('.series-item').forEach((card) => { const episodes = [...card.querySelectorAll('.episode-item')]; episodes.forEach((item) => { const n = Number(item.dataset.files); item.hidden = Boolean(q) && !item.dataset.search.includes(q) || mode === 'paired' && n !== 2 || mode === 'single' && n !== 1 || mode === 'missing' && n !== 0; }); const matchingEpisode = episodes.some((item) => !item.hidden); const titleMatches = !q || card.dataset.search.includes(q); card.hidden = (Boolean(q) && !titleMatches && !matchingEpisode) || (mode !== 'all' && !matchingEpisode); if (q && matchingEpisode) card.querySelector('details').open = true; }); };
+    search.addEventListener('input', refresh); filter.addEventListener('change', refresh);
+  </script>
+</body></html>

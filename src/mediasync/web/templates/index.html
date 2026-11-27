@@ -2,167 +2,46 @@
 <html lang="es">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MediaSync</title><link rel="stylesheet" href="/static/app.css">
-  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <title>MediaSync · Resumen</title><link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <header><h1>MediaSync</h1><p>Catálogo Radarr/Sonarr · prevalidación multimedia de solo lectura</p><nav><a href="/">Biblioteca</a><a href="/settings">Opciones</a></nav></header>
+  <header><h1>MediaSync</h1><p>Resumen de bibliotecas y validaciones</p><nav><a class="active" href="/">Resumen</a><a href="/radarr">Radarr</a><a href="/sonarr">Sonarr</a><a href="/settings">Opciones</a></nav></header>
   <main>
-    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La prevalidación está en cola; el informe aparecerá abajo cuando termine.{% elif notice == "catalog_sync_finished" %}Consulta del catálogo finalizada. Revisa el estado por instancia.{% else %}{{ notice }}{% endif %}</p>{% endif %}
-    <section class="panel">
-      <div class="section-heading"><div><h2>Biblioteca</h2><p>Inventario sincronizado desde las API de Radarr y Sonarr.</p></div>
-        <form method="post" action="/settings/catalog-sync"><button type="submit">Actualizar catálogos</button></form></div>
-      <div class="stats"><span><strong>{{ movies|length }}</strong> películas</span><span><strong>{{ series|length }}</strong> series</span><span><strong>{{ sync_status|length }}</strong> instancias sincronizadas</span></div>
-      <div class="sync-status">{% for status in sync_status %}<span class="state {{ status.state }}">{{ status.instance_key }}: {{ status.state }}{% if status.synced_at %} · {{ status.synced_at }}{% endif %}{% if status.message %} · {{ status.message }}{% endif %}</span>{% else %}<span>Aún no se han sincronizado instancias.</span>{% endfor %}</div>
-      <div class="catalog-controls"><label class="search-label">Buscar<input id="catalog-search" type="search" placeholder="Título de película, serie o episodio"></label><label>Mostrar<select id="catalog-filter"><option value="all">Todo el catálogo</option><option value="paired">Con pareja completa</option><option value="incomplete">Sin pareja completa</option></select></label></div>
-      <h3>Películas</h3>
-      <div class="pair-list" id="movie-list">{% for movie in movies %}
-        <article class="pair-card catalog-item" data-pair="{{ 'yes' if movie.pair_available else 'no' }}" data-search="{{ (movie.title ~ ' ' ~ movie.year|string)|lower }}">
-          <div class="pair-heading"><div><h4>{{ movie.title }}{% if movie.year %} ({{ movie.year }}){% endif %}</h4><code>{{ movie.media_key }}</code></div><span class="state">{% if movie.pair_available %}pareja disponible{% elif movie.library or movie.upgrade %}incompleta{% else %}sin datos de archivo{% endif %}</span></div>
-          <div class="source-grid">{% for role in ["library", "upgrade"] %}{% set source = movie[role] %}<div class="source"><h5>{{ role }}</h5>{% if source %}<p>{{ source.quality or "Calidad sin etiqueta" }}{% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %}</p><p class="path">{{ source.media_path or source.path or "La instancia aún no tiene archivo" }}</p><p>Audio: {{ source.audio_languages|join(", ") if source.audio_languages else "sin datos" }} · Subtítulos: {{ source.subtitle_languages|join(", ") if source.subtitle_languages else "sin datos" }}</p>{% else %}<p>Sin registro en el catálogo sincronizado.</p>{% endif %}</div>{% endfor %}</div>
-          {% if movie.pair_available %}<form method="post" action="/pairs/{{ movie.media_key }}/validate"><button type="submit">Solicitar prevalidación</button></form>{% endif %}
-        </article>
-      {% else %}<p>No hay películas en el catálogo local. Configura las instancias en <a href="/settings">Opciones</a> y actualízalas.</p>{% endfor %}</div>
-      <h3>Series</h3>
-      <div class="pair-list" id="series-list">{% for show in series %}
-        <article class="pair-card catalog-item series-item" data-pair="{{ 'yes' if show.pair_available else 'no' }}" data-search="{{ show.title|lower }}">
-          <div class="pair-heading"><div><h4>{{ show.title }}{% if show.year %} ({{ show.year }}){% endif %}</h4><code>{{ show.media_key }}</code></div><span class="state">{{ show.episodes|length }} episodios cargados</span></div>
-          <details class="episode-disclosure"><summary>Mostrar episodios</summary>
-            {% for season, episodes in show.episodes|groupby("season_number") %}<h5>Temporada {{ "%02d"|format(season|int) }}</h5>
-              <div class="episode-list">{% for episode in episodes %}<article class="episode catalog-item" data-pair="{{ 'yes' if episode.pair_available else 'no' }}" data-search="{{ (show.title ~ ' ' ~ episode.title ~ ' s' ~ episode.season_number ~ 'e' ~ episode.episode_number)|lower }}">
-                <div class="episode-title"><strong>S{{ "%02d"|format(episode.season_number|int) }}E{{ "%02d"|format(episode.episode_number|int) }} · {{ episode.title or "Sin título" }}</strong><code>{{ episode.media_key }}</code></div>
-                <div class="episode-sources">{% for role in ["library", "upgrade"] %}{% set source = episode[role] %}<span><b>{{ role }}:</b> {% if source and source.has_file %}{{ source.quality or "calidad desconocida" }}{% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %} · {{ source.media_path or source.path }}{% elif source %}sin archivo{% else %}sin registro{% endif %}</span>{% endfor %}</div>
-                {% if episode.pair_available %}<form method="post" action="/pairs/{{ episode.media_key }}/validate"><button type="submit">Prevalidar episodio</button></form>{% endif %}
-              </article>{% endfor %}</div>
-            {% else %}<p>Sin episodios en el catálogo.</p>{% endfor %}
-          </details>
-        </article>
-      {% else %}<p>No hay series en el catálogo sincronizado.</p>{% endfor %}</div>
+    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La prevalidación está en cola.{% elif notice == "catalog_sync_finished" %}Consulta finalizada. Revisa el estado de las instancias.{% else %}{{ notice }}{% endif %}</p>{% endif %}
+    <section class="summary-grid">
+      <article class="summary-card"><span>Películas</span><strong>{{ summary.movies }}</strong><a href="/radarr">Abrir biblioteca Radarr →</a></article>
+      <article class="summary-card"><span>Series</span><strong>{{ summary.series }}</strong><small>{{ summary.episodes }} episodios cargados</small><a href="/sonarr">Abrir biblioteca Sonarr →</a></article>
+      <article class="summary-card"><span>Archivos asociados</span><strong>{{ summary.files }}</strong><small>Suma por instancia; un título en dos instancias cuenta dos veces</small></article>
+      <article class="summary-card"><span>Parejas con ambas fuentes</span><strong>{{ summary.paired_movies + summary.paired_episodes }}</strong><small>{{ summary.paired_movies }} películas · {{ summary.paired_episodes }} episodios</small></article>
+      <article class="summary-card"><span>Validaciones activas</span><strong>{{ summary.pending_validations }}</strong><small>En cola, inspección o revisión manual</small></article>
     </section>
 
     <section class="panel">
-      <h2>Parejas detectadas</h2>
-      <p class="notice">La prevalidación comprueba rutas, calidad y pistas. El rol library garantiza audio castellano aunque sus etiquetas no lo indiquen. No ejecuta RedSync ni modifica archivos. Cada solicitud requiere revisión manual.</p>
-      {% if pairs %}
-      <div class="pair-list">
-        {% for pair in pairs %}
-        <article class="pair-card">
-          <div class="pair-heading">
-            <div><h3>{{ pair.title }}{% if pair.year %} ({{ pair.year }}){% endif %}</h3><code>{{ pair.media_key }}</code></div>
-            <span class="state">{{ pair.pair_state }}</span>
-          </div>
-          <div class="source-grid">
-            {% for role in ["library", "upgrade"] %}
-              {% set source = pair[role] %}
-              <div class="source">
-                <h4>{{ role }}</h4>
-                {% if source %}
-                  <p><strong>{{ source.quality or "Calidad sin etiqueta" }}</strong>
-                    {% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %}</p>
-                  <p class="path">{{ source.media_path or source.arr_path or "Ruta sin mapear" }}</p>
-                  <p>Audio: {{ source.audio_languages|join(", ") if source.audio_languages else "sin datos" }} · Subtítulos: {{ source.subtitle_languages|join(", ") if source.subtitle_languages else "sin datos" }}</p>
-                  <p>Ruta: {{ source.path_mapping_status }}</p>
-                {% else %}
-                  <p>Esperando esta fuente.</p>
-                {% endif %}
-              </div>
-            {% endfor %}
-          </div>
-          {% if pair.library and pair.upgrade %}
-          <form method="post" action="/pairs/{{ pair.media_key }}/validate" class="inline-form">
-            <button type="submit">Solicitar prevalidación</button>
-          </form>
-          {% endif %}
+      <div class="section-heading"><div><h2>Estado de las instancias</h2><p>El catálogo de cada instancia se actualiza manualmente desde Opciones.</p></div><a class="button-link" href="/settings">Configurar / actualizar</a></div>
+      <div class="instance-grid">{% for instance in instances %}
+        <article class="instance-card overview-instance">
+          <div class="pair-heading"><h3>{{ instance.app|title }} · {{ instance.role }}</h3><span class="state {{ instance.state }}">{% if not instance.configured %}sin configurar{% elif instance.state == "not_synced" %}pendiente de sincronizar{% elif instance.state == "ok" %}actualizada{% else %}{{ instance.state }}{% endif %}</span></div>
+          <p>{{ instance.item_count }} {{ instance.item_label }} · {{ instance.file_count }} con archivo</p>
+          {% if instance.synced_at %}<p class="muted">Última consulta: {{ instance.synced_at }}</p>{% endif %}
+          {% if instance.message %}<p class="error">{{ instance.message }}</p>{% endif %}
+          <a href="/{{ instance.app }}">Ver biblioteca {{ instance.app|title }} →</a>
         </article>
-        {% endfor %}
-      </div>
-      {% else %}
-      <p>Aún no hay importaciones normalizadas de Radarr/Sonarr.</p>
-      {% endif %}
+      {% endfor %}</div>
     </section>
 
     <section class="panel">
-      <h2>Informes de prevalidación</h2>
-      {% for validation in validations %}
-      <details class="validation">
+      <div class="section-heading"><div><h2>Prevalidaciones recientes</h2><p>Los resultados quedan pendientes de revisión manual.</p></div></div>
+      {% for validation in validations %}<details class="validation">
         <summary>#{{ validation.id }} · {{ validation.media_key }} · {{ validation.state }} · {{ validation.updated_at }}</summary>
         {% if validation.error %}<p class="error">{{ validation.error }}</p>{% endif %}
-        {% if validation.result %}
-          <p>Calidad de upgrade: <strong>{{ validation.result.upgrade_quality_assessment }}</strong> · Revisión manual: sí</p>
-          {% if validation.result.review_reasons %}
-            <ul>{% for reason in validation.result.review_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
-          {% endif %}
-          <div class="source-grid">
-            {% for role, report in validation.result.sources.items() %}
-            <div class="source">
-              <h4>{{ role }} · {% if report.available %}legible{% else %}no disponible{% endif %}</h4>
-              {% if report.error %}<p class="error">{{ report.error }}</p>{% endif %}
-              {% if report.video_dimensions %}<p>Video: {{ report.video_dimensions.width }}×{{ report.video_dimensions.height }}
-                · aspecto {{ report.display_aspect_ratio or "sin dato" }}
-                · pista estimada {{ report.dimension_height_hint or "sin clasificar" }}</p>{% endif %}
-              <p>Calidad Arr: {{ report.arr_quality or "sin etiqueta" }} ({{ report.arr_quality_height_hint or "sin nivel numérico" }}) · Nombre: {{ report.arr_name or "sin nombre" }} ({{ report.arr_name_quality_height_hint or "sin pista de resolución" }})</p>
-              {% if report.stable_during_inspection is defined %}<p>Estabilidad durante la inspección: {{ "estable" if report.stable_during_inspection else "cambió" }}</p>{% endif %}
-              {% if report.format %}<p>Contenedor: {{ report.format.format_name or "?" }} · duración: {{ report.format.duration or "?" }} s · tamaño: {{ report.size_bytes or "?" }} bytes</p>{% endif %}
-              {% if report.streams %}
-              <table class="stream-table"><thead><tr><th>#</th><th>Tipo</th><th>Codec</th><th>Idioma</th><th>Título</th><th>Detalles</th></tr></thead><tbody>
-                {% for stream in report.streams %}
-                <tr><td>{{ stream.index }}</td><td>{{ stream.type }}</td><td>{{ stream.codec }}</td><td>{{ stream.language_tag or "sin etiqueta" }}</td><td>{{ stream.title or "" }}</td>
-                  <td>{% if stream.width and stream.height %}{{ stream.width }}×{{ stream.height }}{% endif %}{% if stream.channels %}{{ stream.channels }} canales{% endif %}{% if stream.channel_layout %} {{ stream.channel_layout }}{% endif %}</td></tr>
-                {% endfor %}
-              </tbody></table>
-              {% endif %}
-              {% if report.mediainfo and report.mediainfo.available %}
-                <p>MediaInfo: {{ report.mediainfo.tracks|length }} pistas informadas.</p>
-              {% elif report.mediainfo and report.mediainfo.error %}
-                <p class="muted">MediaInfo no disponible: {{ report.mediainfo.error }}</p>
-              {% endif %}
-            </div>
-            {% endfor %}
-          </div>
+        {% if validation.result %}<p>Calidad de upgrade: <strong>{{ validation.result.upgrade_quality_assessment }}</strong> · Altura objetivo: {{ validation.result.minimum_upgrade_height }} px</p>
+          {% if validation.result.review_reasons %}<ul>{% for reason in validation.result.review_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+          <div class="source-grid">{% for role, report in validation.result.sources.items() %}<div class="source"><h4>{{ role }}</h4><p>{% if report.available %}legible{% else %}no disponible{% endif %}{% if report.video_dimensions %} · {{ report.video_dimensions.width }}×{{ report.video_dimensions.height }}{% endif %}</p>
+            {% if report.streams %}<ul>{% for stream in report.streams %}<li>{{ stream.type }} #{{ stream.index }} · {{ stream.codec }} · {{ stream.language_tag or "sin idioma" }}{% if stream.title %} · {{ stream.title }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+          </div>{% endfor %}</div>
         {% endif %}
-      </details>
-      {% else %}
-      <p>Aún no se han solicitado inspecciones.</p>
-      {% endfor %}
+      </details>{% else %}<p>Aún no hay prevalidaciones.</p>{% endfor %}
     </section>
-
-    <section class="panel">
-      <h2>Trabajos manuales</h2>
-      <p class="notice">El worker solo consume prevalidaciones de parejas. Los trabajos de sincronización todavía no se ejecutan.</p>
-      <form method="post" action="/jobs">
-        <label>Archivo de referencia <input name="reference_path" required placeholder="Ruta en el servidor"></label>
-        <label>Archivo secundario (audio y subtítulos) <input name="secondary_path" required placeholder="Ruta en el servidor"></label>
-        <button type="submit">Registrar trabajo manual</button>
-      </form>
-      <table><thead><tr><th>Estado</th><th>Referencia</th><th>Secundario</th><th>Etapa</th><th>Decisión</th></tr></thead><tbody>
-      {% for job in jobs %}<tr><td><span class="state">{{ job.state.value }}</span></td><td>{{ job.reference_path }}</td><td>{{ job.secondary_path }}</td><td>{{ job.stage }}</td><td>
-        {% if job.state.value in ["awaiting_review", "ready_for_approval"] %}
-        <form method="post" action="/jobs/{{ job.id }}/decision" class="decision">
-          <select name="decision"><option value="approve_sync">Aprobar sincronización</option><option value="retry_sync">Reintentar</option><option value="reject">Rechazar</option><option value="approve_mux">Aprobar multiplexado</option></select>
-          <input name="note" placeholder="Nota opcional"><button>Guardar</button>
-        </form>
-        {% else %}—{% endif %}</td></tr>
-      {% else %}<tr><td colspan="5">Todavía no hay trabajos.</td></tr>{% endfor %}
-      </tbody></table>
-    </section>
+    <p class="muted">El portal consulta y muestra metadatos. La prevalidación inspecciona archivos en modo de solo lectura; todavía no ejecuta RedSync ni multiplexa.</p>
   </main>
-  <script>
-    const search = document.getElementById('catalog-search');
-    const filter = document.getElementById('catalog-filter');
-    const refreshCatalog = () => {
-      const q = search.value.trim().toLocaleLowerCase();
-      const mode = filter.value;
-      const matches = (el) => (!q || el.dataset.search.includes(q)) && (mode === 'all' || (mode === 'paired' ? el.dataset.pair === 'yes' : el.dataset.pair !== 'yes'));
-      document.querySelectorAll('#movie-list > .catalog-item').forEach((el) => { el.hidden = !matches(el); });
-      document.querySelectorAll('#series-list > .series-item').forEach((card) => {
-        const episodes = [...card.querySelectorAll('.episode')];
-        episodes.forEach((episode) => { episode.hidden = !matches(episode); });
-        const matchingEpisode = episodes.some((episode) => !episode.hidden);
-        card.hidden = !matches(card) && !matchingEpisode;
-        if (q && matchingEpisode) card.querySelector('details').open = true;
-      });
-    };
-    search?.addEventListener('input', refreshCatalog);
-    filter?.addEventListener('change', refreshCatalog);
-  </script>
 </body></html>

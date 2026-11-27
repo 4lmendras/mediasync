@@ -61,7 +61,56 @@ def _catalog_view():
     series = list(series.values())
     for item in movies:
         item["pair_available"] = bool(item.get("library") and item.get("upgrade") and item["library"].get("has_file") and item["upgrade"].get("has_file"))
+    latest_validation = {}
+    for validation in repo.list_pair_validations(200):
+        latest_validation.setdefault(validation["media_key"], validation["state"])
+    for item in movies:
+        item["validation_state"] = latest_validation.get(item["media_key"])
+    for show in series:
+        for episode in show["episodes"]:
+            episode["validation_state"] = latest_validation.get(episode["media_key"])
     return sorted(movies, key=lambda x: (x.get("title") or "").casefold()), sorted(series, key=lambda x: (x.get("title") or "").casefold()), sync_status
+
+
+def _overview_data():
+    movies, series, sync_status = _catalog_view()
+    catalog, _ = repo.get_catalog()
+    configured = {row["instance_key"]: row for row in repo.list_arr_services()}
+    sync_by_key = {row["instance_key"]: row for row in sync_status}
+    instance_cards = []
+    for key in ARR_INSTANCES:
+        app_name, role = key.split(":", 1)
+        if app_name == "radarr":
+            records = [item for item in catalog.get("movie", []) if item["instance_key"] == key]
+            file_count = sum(bool(item.get("has_file")) for item in records)
+            item_label = "películas"
+        else:
+            records = [item for item in catalog.get("episode", []) if item["instance_key"] == key]
+            file_count = sum(bool(item.get("has_file")) for item in records)
+            item_label = "episodios"
+        service = configured.get(key, {})
+        instance_cards.append({
+            "key": key, "app": app_name, "role": role,
+            "configured": bool(service.get("base_url") and service.get("api_key_ciphertext")),
+            "state": sync_by_key.get(key, {}).get("state", "not_synced"),
+            "synced_at": sync_by_key.get(key, {}).get("synced_at"),
+            "message": sync_by_key.get(key, {}).get("message", ""),
+            "item_count": len(records), "file_count": file_count, "item_label": item_label,
+        })
+    validations = repo.list_pair_validations(10)
+    pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review"} for v in repo.list_pair_validations(500))
+    episode_count = sum(len(show["episodes"]) for show in series)
+    paired_episode_count = sum(ep["pair_available"] for show in series for ep in show["episodes"])
+    return {
+        "movies": movies, "series": series, "sync_status": sync_status,
+        "instances": instance_cards, "validations": validations,
+        "summary": {
+            "movies": len(movies), "series": len(series), "episodes": episode_count,
+            "files": sum(card["file_count"] for card in instance_cards),
+            "paired_movies": sum(movie["pair_available"] for movie in movies),
+            "paired_episodes": paired_episode_count, "pending_validations": pending_count,
+        },
+    }
 
 
 class BatchItem(BaseModel):
@@ -151,20 +200,29 @@ def create_batch(items: list[BatchItem], label: str = ""):
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
-    movies, series, sync_status = _catalog_view()
-    return templates.TemplateResponse(
-        request,
-        "index.html",
-        {
-            "jobs": repo.list(),
-            "pairs": repo.list_arr_media_pairs(),
-            "validations": repo.list_pair_validations(20),
-            "movies": movies,
-            "series": series,
-            "sync_status": sync_status,
-            "notice": request.query_params.get("notice", ""),
-        },
-    )
+    context = _overview_data()
+    context["notice"] = request.query_params.get("notice", "")
+    return templates.TemplateResponse(request, "index.html", context)
+
+
+@app.get("/radarr", response_class=HTMLResponse)
+def radarr_library(request: Request):
+    movies, _, sync_status = _catalog_view()
+    return templates.TemplateResponse(request, "radarr.html", {
+        "movies": movies, "instances": [r for r in sync_status if r["instance_key"].startswith("radarr:")],
+        "validations": [v for v in repo.list_pair_validations(100) if v["media_key"].startswith("movie:")],
+        "notice": request.query_params.get("notice", ""),
+    })
+
+
+@app.get("/sonarr", response_class=HTMLResponse)
+def sonarr_library(request: Request):
+    _, series, sync_status = _catalog_view()
+    return templates.TemplateResponse(request, "sonarr.html", {
+        "series": series, "instances": [r for r in sync_status if r["instance_key"].startswith("sonarr:")],
+        "validations": [v for v in repo.list_pair_validations(200) if v["media_key"].startswith("episode:")],
+        "notice": request.query_params.get("notice", ""),
+    })
 
 
 @app.get("/settings", response_class=HTMLResponse)

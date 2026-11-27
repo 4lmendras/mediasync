@@ -5,7 +5,7 @@
   <title>Opciones · MediaSync</title><link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <header><h1>MediaSync</h1><p>Opciones de conexiones y validación</p><nav><a href="/">Biblioteca</a><a href="/settings">Opciones</a></nav></header>
+  <header><h1>MediaSync</h1><p>Opciones de conexiones y validación</p><nav><a href="/">Resumen</a><a href="/radarr">Radarr</a><a href="/sonarr">Sonarr</a><a class="active" href="/settings">Opciones</a></nav></header>
   <main>
     {% if notice %}<p class="notice success">{% if notice == "connection_saved" %}Conexión guardada.{% elif notice == "options_saved" %}Parámetros guardados.{% else %}{{ notice }}{% endif %}</p>{% endif %}
     <section class="panel">

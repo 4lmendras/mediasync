@@ -10,7 +10,7 @@ MediaSync consulta los catálogos completos de Radarr y Sonarr, captura webhooks
 - `engines.redsync`: frontera encapsulada; no contiene llamadas ni flags inventados.
 - services: prevalidación multimedia de solo lectura; el validador de sincronía y el multiplexor siguen pendientes.
 - integrations: consultas GET a las API de Radarr/Sonarr y cifrado local de sus API keys.
-- `web`: interfaz HTMX inicial para consultar estados y resolver revisiones.
+- `web`: resumen general y submenús Radarr/Sonarr; series desplegables por episodio y opciones de conexiones.
 - Fuentes: `/mnt/storage/biblioteca` (versión actual con castellano) y `/mnt/storage/upgrade` (importación HD temporal), montadas como `/media/library` y `/media/upgrade` dentro de los contenedores.
 
 El diseño prevé que los trabajos dudosos transiten a `awaiting_review` y que el worker espere una decisión explícita. El multiplexado requerirá aprobación y conservará las pistas originales. Una recodificación nunca debe reemplazar silenciosamente la pista AC3 de entrada.
