@@ -62,6 +62,11 @@ def list_arr_sources(limit: int = 100):
     return repo.list_arr_media_sources(limit)
 
 
+@app.get("/api/integrations/pairs")
+def list_arr_media_pairs():
+    return repo.list_arr_media_pairs()
+
+
 @app.get("/api/jobs")
 def list_jobs():
     return [j.__dict__ | {"state": j.state.value} for j in repo.list()]

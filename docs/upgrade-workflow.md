@@ -49,7 +49,7 @@ El segundo comando solo es necesario si el perfil `worker` está en uso. El work
 ## Pendiente antes de automatizar
 
 - Verificar los campos normalizados con más ejemplos y las versiones instaladas de *Arr.
-- Emparejar fuentes por identidad, distinguir eventos de importación y upgrade, y controlar reimportaciones antes de crear trabajos.
+- Validar las parejas detectadas por identidad, distinguir reemplazos de reimportaciones y controlar duplicados antes de crear trabajos.
 - Evaluación de resolución y del estado de ambas fuentes.
 - Integración real del adaptador RedSync y análisis de pistas.
 - Interfaz de revisión para escuchar/comparar muestras y aprobar etapas.
@@ -78,4 +78,4 @@ Genera dos secretos distintos con `openssl rand -hex 32`, guárdalos en el `.env
 Cada JSON se guarda en SQLite con aplicación, rol, hora, tipo de evento y hash. Reintentos de payloads idénticos se reconocen como duplicados. El tamaño máximo es 1 MiB. Se responde 404 si el token no está configurado o no coincide. Los access logs de Uvicorn están desactivados porque el token forma parte de la URL.
 
 
-La API normaliza eventos de importación Radarr/Sonarr en `arr_media_sources`: usa TMDb/IMDb para películas y TVDB de serie más temporada/episodio para episodios. Usa `movieFile.path`/`episodeFile.path` y traduce `MEDIASYNC_ARR_LIBRARY_ROOT` a `/media/library` o `MEDIASYNC_ARR_UPGRADE_ROOT` a `/media/upgrade`. Ignora `sourcePath`, que apunta a descargas. Los eventos originales se conservan. La normalización no abre rutas, no crea trabajos ni procesa medios. Consulta los registros normalizados en `GET /api/integrations/sources`.
+La API normaliza eventos de importación Radarr/Sonarr en `arr_media_sources`: usa TMDb/IMDb para películas y TVDB de serie más temporada/episodio para episodios. Usa `movieFile.path`/`episodeFile.path` y traduce `MEDIASYNC_ARR_LIBRARY_ROOT` a `/media/library` o `MEDIASYNC_ARR_UPGRADE_ROOT` a `/media/upgrade`. Ignora `sourcePath`, que apunta a descargas. Los eventos originales se conservan. La normalización no abre rutas, no crea trabajos ni procesa medios. Consulta los registros normalizados en `GET /api/integrations/sources` y el estado de emparejamiento en `GET /api/integrations/pairs`. Un par queda como awaiting_validation: el endpoint informa de ambas fuentes, pero no crea trabajos ni procesa medios.

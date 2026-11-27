@@ -176,3 +176,59 @@ class SQLiteJobRepository:
             item["subtitle_languages"] = json.loads(item.pop("subtitle_languages_json"))
             results.append(item)
         return results
+
+
+    @staticmethod
+    def _spanish_audio_status(source):
+        if not source:
+            return "unknown"
+        languages = [str(value).strip().lower() for value in source.get("audio_languages", [])]
+        if any(value in {"spa", "es", "spanish", "español", "castellano"} for value in languages):
+            return "detected"
+        if not languages or all(value in {"und", "unknown", "unk"} for value in languages):
+            return "unknown"
+        return "not_detected"
+
+    def list_arr_media_pairs(self):
+        """Return the latest library/upgrade source per stable media identity."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT s.* FROM arr_media_sources s WHERE s.id=("
+                "SELECT latest.id FROM arr_media_sources latest "
+                "WHERE latest.media_key=s.media_key AND latest.source_role=s.source_role "
+                "ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1"
+                ") ORDER BY s.created_at DESC,s.id DESC"
+            ).fetchall()
+
+        grouped = {}
+        for row in rows:
+            source = dict(row)
+            source["is_upgrade"] = bool(source["is_upgrade"])
+            source["audio_languages"] = json.loads(source.pop("audio_languages_json"))
+            source["subtitle_languages"] = json.loads(source.pop("subtitle_languages_json"))
+            media_key = source["media_key"]
+            item = grouped.setdefault(media_key, {
+                "media_key": media_key, "media_type": source["media_type"],
+                "title": source["title"], "year": source["year"],
+                "library": None, "upgrade": None,
+            })
+            role = source["source_role"]
+            item[role] = source
+            if source.get("title"):
+                item["title"] = source["title"]
+            if source.get("year"):
+                item["year"] = source["year"]
+
+        pairs = []
+        for item in grouped.values():
+            library = item["library"]
+            upgrade = item["upgrade"]
+            if library and upgrade:
+                item["pair_state"] = "awaiting_validation"
+            elif library:
+                item["pair_state"] = "awaiting_upgrade"
+            else:
+                item["pair_state"] = "awaiting_library"
+            item["library_spanish_audio"] = self._spanish_audio_status(library)
+            pairs.append(item)
+        return pairs
