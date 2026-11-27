@@ -98,6 +98,8 @@ def _overview_data():
             "item_count": len(records), "file_count": file_count, "item_label": item_label,
         })
     validations = repo.list_pair_validations(10)
+    for validation in validations:
+        validation["events"] = repo.list_pair_validation_events(validation["id"])
     pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review"} for v in repo.list_pair_validations(500))
     episode_count = sum(len(show["episodes"]) for show in series)
     paired_episode_count = sum(ep["pair_available"] for show in series for ep in show["episodes"])
@@ -116,6 +118,11 @@ def _overview_data():
 class BatchItem(BaseModel):
     reference_path: str
     secondary_path: str
+
+
+class PairValidationDecision(BaseModel):
+    decision: str
+    note: str = ""
 
 
 @app.get("/health")
@@ -175,7 +182,22 @@ def get_pair_validation(validation_id: int):
     validation = repo.get_pair_validation(validation_id)
     if not validation:
         raise HTTPException(404, "validation not found")
+    validation["events"] = repo.list_pair_validation_events(validation_id)
     return validation
+
+
+@app.post("/api/integrations/validations/{validation_id}/decision")
+def decide_pair_validation_api(validation_id: int, request: PairValidationDecision):
+    if request.decision not in {"approve_sync", "approve_replace", "reject"}:
+        raise HTTPException(422, "unsupported validation decision")
+    if request.decision == "approve_replace" and os.getenv("MEDIASYNC_REPLACE_ENABLED", "false").lower() != "true":
+        raise HTTPException(409, "library replacement is disabled")
+    if not repo.get_pair_validation(validation_id):
+        raise HTTPException(404, "validation not found")
+    try:
+        return repo.decide_pair_validation(validation_id, request.decision, request.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/jobs")
@@ -202,6 +224,7 @@ def create_batch(items: list[BatchItem], label: str = ""):
 def dashboard(request: Request):
     context = _overview_data()
     context["notice"] = request.query_params.get("notice", "")
+    context["replace_enabled"] = os.getenv("MEDIASYNC_REPLACE_ENABLED", "false").lower() == "true"
     return templates.TemplateResponse(request, "index.html", context)
 
 
@@ -236,6 +259,7 @@ def settings_page(request: Request, _authorized=Depends(require_settings_access)
         "instances": instances,
         "sync_status": repo.get_catalog()[1],
         "minimum_upgrade_height": repo.get_app_setting("minimum_upgrade_height", "1080"),
+        "replace_enabled": os.getenv("MEDIASYNC_REPLACE_ENABLED", "false").lower() == "true",
         "notice": request.query_params.get("notice", ""),
     })
 
@@ -287,6 +311,23 @@ def validate_pair_from_web(media_key: str):
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return RedirectResponse("/?notice=validation_queued", status_code=303)
+
+
+@app.post("/validations/{validation_id}/decision")
+def decide_pair_validation_from_web(
+    validation_id: int, decision: str = Form(...), note: str = Form(""),
+):
+    if decision not in {"approve_sync", "approve_replace", "reject"}:
+        raise HTTPException(422, "unsupported validation decision")
+    if decision == "approve_replace" and os.getenv("MEDIASYNC_REPLACE_ENABLED", "false").lower() != "true":
+        raise HTTPException(409, "library replacement is disabled")
+    if not repo.get_pair_validation(validation_id):
+        raise HTTPException(404, "validation not found")
+    try:
+        repo.decide_pair_validation(validation_id, decision, note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return RedirectResponse("/?notice=decision_saved", status_code=303)
 
 
 @app.post("/jobs")

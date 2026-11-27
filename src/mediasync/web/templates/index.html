@@ -7,7 +7,7 @@
 <body>
   <header><h1>MediaSync</h1><p>Resumen de bibliotecas y validaciones</p><nav><a class="active" href="/">Resumen</a><a href="/radarr">Radarr</a><a href="/sonarr">Sonarr</a><a href="/settings">Opciones</a></nav></header>
   <main>
-    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La prevalidación está en cola.{% elif notice == "catalog_sync_finished" %}Consulta finalizada. Revisa el estado de las instancias.{% else %}{{ notice }}{% endif %}</p>{% endif %}
+    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La inspección está en cola.{% elif notice == "catalog_sync_finished" %}Consulta finalizada. Revisa el estado de las instancias.{% elif notice == "decision_saved" %}Decisión guardada; el worker continuará el flujo correspondiente.{% else %}{{ notice }}{% endif %}</p>{% endif %}
     <section class="summary-grid">
       <article class="summary-card"><span>Películas</span><strong>{{ summary.movies }}</strong><a href="/radarr">Abrir biblioteca Radarr →</a></article>
       <article class="summary-card"><span>Series</span><strong>{{ summary.series }}</strong><small>{{ summary.episodes }} episodios cargados</small><a href="/sonarr">Abrir biblioteca Sonarr →</a></article>
@@ -30,7 +30,7 @@
     </section>
 
     <section class="panel">
-      <div class="section-heading"><div><h2>Prevalidaciones recientes</h2><p>Los resultados quedan pendientes de revisión manual.</p></div></div>
+      <div class="section-heading"><div><h2>Validaciones recientes</h2><p>Primero se inspeccionan y se calcula un plan sin escribir; cada escritura necesita aprobación en esta página.</p></div></div>
       {% for validation in validations %}<details class="validation">
         <summary>#{{ validation.id }} · {{ validation.media_key }} · {{ validation.state }} · {{ validation.updated_at }}</summary>
         {% if validation.error %}<p class="error">{{ validation.error }}</p>{% endif %}
@@ -39,9 +39,26 @@
           <div class="source-grid">{% for role, report in validation.result.sources.items() %}<div class="source"><h4>{{ role }}</h4><p>{% if report.available %}legible{% else %}no disponible{% endif %}{% if report.video_dimensions %} · {{ report.video_dimensions.width }}×{{ report.video_dimensions.height }}{% endif %}</p>
             {% if report.streams %}<ul>{% for stream in report.streams %}<li>{{ stream.type }} #{{ stream.index }} · {{ stream.codec }} · {{ stream.language_tag or "sin idioma" }}{% if stream.title %} · {{ stream.title }}{% endif %}</li>{% endfor %}</ul>{% endif %}
           </div>{% endfor %}</div>
+          {% if validation.result.redsync_analysis %}<div class="source"><h4>Plan RedSync sin escritura: {{ validation.result.redsync_analysis.status }}</h4>
+            {% if validation.result.redsync_analysis.command %}<details><summary>Comando y salida estructurada</summary><pre>{{ validation.result.redsync_analysis.command|tojson(indent=2) }}</pre>{% if validation.result.redsync_analysis.json_result %}<pre>{{ validation.result.redsync_analysis.json_result|tojson(indent=2) }}</pre>{% endif %}{% if validation.result.redsync_analysis.stderr %}<pre>{{ validation.result.redsync_analysis.stderr }}</pre>{% endif %}</details>{% endif %}
+            {% if validation.result.redsync_analysis.error %}<p class="error">{{ validation.result.redsync_analysis.error }}</p>{% endif %}
+          </div>{% endif %}
         {% endif %}
+        {% if validation.state == "awaiting_review" %}
+          <div class="decision-actions">
+            {% if validation.result.redsync_analysis and validation.result.redsync_analysis.status == "ok" %}<form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="approve_sync"><button type="submit">Aprobar mux a staging</button></form>{% endif %}
+            <form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Rechazar</button></form>
+          </div>
+        {% elif validation.state in ["sync_approved", "muxing"] %}<p class="notice">Mux aprobado; se está creando y verificando un archivo nuevo en staging. El original permanece intacto.</p>
+        {% elif validation.state == "ready_for_approval" %}
+          <div class="notice"><p>Resultado temporal verificado: <code>{{ validation.result.staged_sync.output_path }}</code></p><p>Comprobación de pistas preservadas: {{ "correcta" if validation.result.staged_sync.preservation_check.passed else "fallida" }} · tamaño {{ validation.result.staged_sync.output_size_bytes }} bytes.</p></div>
+          {% if replace_enabled %}<form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="approve_replace"><button type="submit">Aprobar sustitución y conservar respaldo</button></form>{% else %}<p class="muted">La sustitución está desactivada. Habilita <code>MEDIASYNC_REPLACE_ENABLED=true</code> y el montaje de biblioteca en escritura para activar esta decisión.</p>{% endif %}
+          <form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Rechazar sustitución</button></form>
+        {% elif validation.state in ["replace_approved", "replacing"] %}<p class="notice">Sustitución aprobada; el worker comprobará que el original no haya cambiado y conservará una copia de respaldo.</p>
+        {% elif validation.state == "completed" %}<p class="success">Archivo reemplazado. Respaldo original: <code>{{ validation.result.replacement.backup_path }}</code></p>{% endif %}
+        {% if validation.events %}<details><summary>Historial de etapas</summary><ol>{% for event in validation.events %}<li>{{ event.created_at }} · {{ event.stage }} · {{ event.message }}</li>{% endfor %}</ol></details>{% endif %}
       </details>{% else %}<p>Aún no hay prevalidaciones.</p>{% endfor %}
     </section>
-    <p class="muted">El portal consulta y muestra metadatos. La prevalidación inspecciona archivos en modo de solo lectura; todavía no ejecuta RedSync ni multiplexa.</p>
+    <p class="muted">RedSync solo se ejecuta en seco automáticamente. El mux escribe una copia en staging tras aprobación; sustituir la biblioteca requiere una segunda aprobación. El AC3 de origen se conserva como pista y el archivo sustituido queda en respaldo.</p>
   </main>
 </body></html>

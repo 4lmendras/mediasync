@@ -4,6 +4,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from mediasync.core.contracts import CreateJob, ProgressEvent
 from mediasync.core.models import Job, JobState, ReviewDecision
@@ -315,7 +316,7 @@ class SQLiteJobRepository:
             conn.execute("BEGIN IMMEDIATE")
             active = conn.execute(
                 "SELECT id,state FROM pair_validations WHERE media_key=? "
-                "AND state IN ('queued','inspecting') ORDER BY id DESC LIMIT 1",
+                "AND state IN ('queued','inspecting','awaiting_review','sync_approved','muxing','ready_for_approval','replace_approved','replacing') ORDER BY id DESC LIMIT 1",
                 (media_key,),
             ).fetchone()
             if active:
@@ -327,6 +328,10 @@ class SQLiteJobRepository:
                 (media_key, "queued", json.dumps(snapshot, ensure_ascii=False), "{}", now, now),
             )
             validation_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "queued", "Manual prevalidation requested.", "{}"),
+            )
             conn.commit()
         return {"id": validation_id, "state": "queued", "duplicate": False}
 
@@ -334,26 +339,101 @@ class SQLiteJobRepository:
         now = datetime.now(timezone.utc)
         cutoff = (now - timedelta(seconds=stale_seconds)).isoformat()
         with self._connect() as conn:
-            cur = conn.execute(
+            conn.execute("BEGIN IMMEDIATE")
+            inspect_cur = conn.execute(
                 "UPDATE pair_validations SET state='queued',updated_at=? "
                 "WHERE state='inspecting' AND updated_at<?",
                 (now.isoformat(), cutoff),
             )
-        return cur.rowcount
+            mux_cur = conn.execute(
+                "UPDATE pair_validations SET state='sync_approved',updated_at=? "
+                "WHERE state='muxing' AND updated_at<?",
+                (now.isoformat(), cutoff),
+            )
+            replace_cur = conn.execute(
+                "UPDATE pair_validations SET state='replace_approved',updated_at=? "
+                "WHERE state='replacing' AND updated_at<?",
+                (now.isoformat(), cutoff),
+            )
+            conn.commit()
+        return inspect_cur.rowcount + mux_cur.rowcount + replace_cur.rowcount
+
+    def record_pair_validation_event(self, validation_id, stage, message, details=None):
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, datetime.now(timezone.utc).isoformat(), stage, message, json.dumps(details or {}, ensure_ascii=False)),
+            )
+
+    def list_pair_validation_events(self, validation_id):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM pair_validation_events WHERE validation_id=? ORDER BY id",
+                (validation_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["details"] = json.loads(item.pop("details_json"))
+            result.append(item)
+        return result
+
+    def decide_pair_validation(self, validation_id, decision, note="", actor="web"):
+        transitions = {
+            ("awaiting_review", "approve_sync"): "sync_approved",
+            ("ready_for_approval", "approve_replace"): "replace_approved",
+            ("awaiting_review", "reject"): "rejected",
+            ("ready_for_approval", "reject"): "rejected",
+        }
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT state,result_json FROM pair_validations WHERE id=?", (validation_id,)).fetchone()
+            target = transitions.get((row["state"], decision)) if row else None
+            if not target:
+                conn.rollback()
+                raise ValueError("decision is not valid for this validation state")
+            report = json.loads(row["result_json"])
+            if decision == "approve_sync" and (report.get("redsync_analysis") or {}).get("status") != "ok":
+                conn.rollback()
+                raise ValueError("cannot approve muxing without a successful RedSync dry-run")
+            if decision == "approve_replace" and not (report.get("staged_sync") or {}).get("preservation_check", {}).get("passed"):
+                conn.rollback()
+                raise ValueError("cannot approve replacement without passing staged-output preservation checks")
+            if decision == "approve_replace" and report.get("upgrade_quality_assessment") != "meets_minimum_height":
+                conn.rollback()
+                raise ValueError("cannot approve replacement when the upgrade does not meet the configured quality threshold")
+            conn.execute(
+                "INSERT INTO pair_validation_decisions(id,validation_id,decision,actor,note,created_at) VALUES(?,?,?,?,?,?)",
+                (str(uuid4()), validation_id, decision, actor, note.strip()[:1000], now),
+            )
+            conn.execute("UPDATE pair_validations SET state=?,updated_at=? WHERE id=?", (target, now, validation_id))
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "decision", decision, json.dumps({"note": note.strip()[:1000], "actor": actor}, ensure_ascii=False)),
+            )
+            conn.commit()
+        return self.get_pair_validation(validation_id)
 
     def claim_next_pair_validation(self):
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT id FROM pair_validations WHERE state='queued' ORDER BY created_at,id LIMIT 1"
+                "SELECT id,state FROM pair_validations WHERE state IN ('queued','sync_approved','replace_approved') "
+                "ORDER BY CASE state WHEN 'replace_approved' THEN 0 WHEN 'sync_approved' THEN 1 ELSE 2 END,created_at,id LIMIT 1"
             ).fetchone()
             if not row:
                 conn.commit()
                 return None
+            action, claimed_state = {
+                "queued": ("inspect", "inspecting"),
+                "sync_approved": ("mux", "muxing"),
+                "replace_approved": ("replace", "replacing"),
+            }[row["state"]]
             conn.execute(
-                "UPDATE pair_validations SET state='inspecting',updated_at=? WHERE id=? AND state='queued'",
-                (now, row["id"]),
+                "UPDATE pair_validations SET state=?,updated_at=? WHERE id=? AND state=?",
+                (claimed_state, now, row["id"], row["state"]),
             )
             claimed = conn.execute(
                 "SELECT * FROM pair_validations WHERE id=?", (row["id"],)
@@ -362,6 +442,7 @@ class SQLiteJobRepository:
         result = dict(claimed)
         result["source_snapshot"] = json.loads(result.pop("source_snapshot_json"))
         result["result"] = json.loads(result.pop("result_json"))
+        result["claimed_action"] = action
         return result
 
     def complete_pair_validation(self, validation_id, result):
@@ -374,17 +455,65 @@ class SQLiteJobRepository:
             )
             if cur.rowcount != 1:
                 raise ValueError("validation state transition conflict")
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "sync_analysis", "Source inspection and RedSync dry-run completed; awaiting review.", json.dumps({"outcome": result.get("outcome")}, ensure_ascii=False)),
+            )
+
+    def complete_staged_pair_sync(self, validation_id, result):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT result_json FROM pair_validations WHERE id=? AND state='muxing'", (validation_id,)).fetchone()
+            if not row:
+                conn.rollback()
+                raise ValueError("validation state transition conflict")
+            previous = json.loads(row["result_json"])
+            previous["staged_sync"] = result
+            conn.execute(
+                "UPDATE pair_validations SET state='ready_for_approval',result_json=?,updated_at=? WHERE id=? AND state='muxing'",
+                (json.dumps(previous, ensure_ascii=False), now, validation_id),
+            )
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "staged_sync", "Output created in staging and verified; awaiting replacement approval.", json.dumps({"output_path": result.get("output_path"), "preservation_passed": result.get("preservation_check", {}).get("passed")}, ensure_ascii=False)),
+            )
+            conn.commit()
+
+    def complete_pair_replacement(self, validation_id, replacement):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT result_json FROM pair_validations WHERE id=? AND state='replacing'", (validation_id,)).fetchone()
+            if not row:
+                conn.rollback()
+                raise ValueError("validation state transition conflict")
+            result = json.loads(row["result_json"])
+            result["replacement"] = replacement
+            conn.execute(
+                "UPDATE pair_validations SET state='completed',result_json=?,updated_at=? WHERE id=? AND state='replacing'",
+                (json.dumps(result, ensure_ascii=False), now, validation_id),
+            )
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "replacement", "Library entry atomically replaced; original retained as backup.", json.dumps(replacement, ensure_ascii=False)),
+            )
+            conn.commit()
 
     def fail_pair_validation(self, validation_id, error):
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
                 "UPDATE pair_validations SET state='failed',error=?,updated_at=? "
-                "WHERE id=? AND state='inspecting'",
+                "WHERE id=? AND state IN ('inspecting','muxing','replacing')",
                 (str(error)[:2000], now, validation_id),
             )
             if cur.rowcount != 1:
                 raise ValueError("validation state transition conflict")
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "failed", str(error)[:500], "{}"),
+            )
 
     def list_pair_validations(self, limit=100):
         with self._connect() as conn:

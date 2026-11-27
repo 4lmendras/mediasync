@@ -14,6 +14,7 @@ services:
       MEDIASYNC_DB: /data/mediasync.sqlite3
       MEDIASYNC_SETTINGS_PASSWORD: ${MEDIASYNC_SETTINGS_PASSWORD:-}
       MEDIASYNC_CREDENTIALS_KEY: ${MEDIASYNC_CREDENTIALS_KEY:-}
+      MEDIASYNC_REPLACE_ENABLED: ${MEDIASYNC_REPLACE_ENABLED:-false}
       MEDIASYNC_WEBHOOK_LIBRARY_TOKEN: ${MEDIASYNC_WEBHOOK_LIBRARY_TOKEN:-}
       MEDIASYNC_WEBHOOK_UPGRADE_TOKEN: ${MEDIASYNC_WEBHOOK_UPGRADE_TOKEN:-}
       MEDIASYNC_ARR_LIBRARY_ROOT: ${MEDIASYNC_ARR_LIBRARY_ROOT:-/data/biblioteca}
@@ -65,9 +66,11 @@ services:
     command: ["-m", "mediasync.workers.runner"]
     environment:
       MEDIASYNC_DB: /data/mediasync.sqlite3
-      # This worker can only inspect manually requested pairs, read-only.
+      # It only acts on manually requested and explicitly approved stages.
       MEDIASYNC_WORKER_ENABLED: ${MEDIASYNC_WORKER_ENABLED:-true}
       MEDIASYNC_WORKER_POLL_SECONDS: ${MEDIASYNC_WORKER_POLL_SECONDS:-3}
+      MEDIASYNC_REPLACE_ENABLED: ${MEDIASYNC_REPLACE_ENABLED:-false}
+      MEDIASYNC_REDSYNC_TIMEOUT_SECONDS: ${MEDIASYNC_REDSYNC_TIMEOUT_SECONDS:-7200}
     volumes:
       - ./var/data:/data
       - ./var/work:/work
@@ -76,7 +79,7 @@ services:
       - type: bind
         source: ${MEDIASYNC_LIBRARY_HOST:-/mnt/storage/biblioteca}
         target: /media/library
-        read_only: true
+        read_only: ${MEDIASYNC_LIBRARY_READ_ONLY:-true}
         bind:
           create_host_path: false
       - type: bind

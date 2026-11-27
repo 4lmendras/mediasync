@@ -147,10 +147,12 @@ def inspect_source(source):
         "available": True,
         "size_bytes": initial_stat.st_size,
         "modified_ns": initial_stat.st_mtime_ns,
+        "stat_device": initial_stat.st_dev,
+        "stat_inode": initial_stat.st_ino,
     })
     try:
         probe = _run_json(
-            ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+            ["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-show_format", "-of", "json", str(path)],
             timeout=120,
         )
     except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
@@ -159,6 +161,7 @@ def inspect_source(source):
 
     streams = probe.get("streams") or []
     report["streams"] = [_stream_summary(stream) for stream in streams]
+    report["chapter_count"] = len(probe.get("chapters") or [])
     report["format"] = {
         key: (probe.get("format") or {}).get(key)
         for key in ("format_name", "duration", "size", "bit_rate")

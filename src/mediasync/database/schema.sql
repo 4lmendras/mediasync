@@ -60,6 +60,26 @@ CREATE INDEX IF NOT EXISTS pair_validations_state_created
   ON pair_validations(state, created_at);
 CREATE INDEX IF NOT EXISTS pair_validations_media_created
   ON pair_validations(media_key, created_at DESC);
+CREATE TABLE IF NOT EXISTS pair_validation_decisions (
+  id TEXT PRIMARY KEY,
+  validation_id INTEGER NOT NULL REFERENCES pair_validations(id),
+  decision TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'web',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pair_validation_decisions_validation
+  ON pair_validation_decisions(validation_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS pair_validation_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  validation_id INTEGER NOT NULL REFERENCES pair_validations(id),
+  created_at TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  message TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS pair_validation_events_validation
+  ON pair_validation_events(validation_id, created_at);
 
 CREATE TABLE IF NOT EXISTS arr_service_settings (
   instance_key TEXT PRIMARY KEY,
