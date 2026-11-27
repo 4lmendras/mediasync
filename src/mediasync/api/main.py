@@ -1,10 +1,12 @@
 import hmac
 import json
 import os
+from urllib.parse import urlsplit
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -12,6 +14,8 @@ from pydantic import BaseModel
 from mediasync.core.contracts import CreateJob
 from mediasync.core.models import DecisionKind, ReviewDecision
 from mediasync.database.repository import SQLiteJobRepository
+from mediasync.integrations.arr_catalog import sync_instance
+from mediasync.integrations.arr_credentials import decrypt_secret, encrypt_secret
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_URL = os.getenv("MEDIASYNC_DB", "var/data/mediasync.sqlite3")
@@ -21,6 +25,43 @@ repo = SQLiteJobRepository(DB_URL)
 app = FastAPI(title="MediaSync", version="0.1.0")
 templates = Jinja2Templates(directory=str(ROOT / "web" / "templates"))
 app.mount("/static", StaticFiles(directory=str(ROOT / "web" / "static")), name="static")
+settings_basic = HTTPBasic(auto_error=False)
+ARR_INSTANCES = ("radarr:library", "radarr:upgrade", "sonarr:library", "sonarr:upgrade")
+
+
+def require_settings_access(credentials: HTTPBasicCredentials | None = Depends(settings_basic)):
+    expected = os.getenv("MEDIASYNC_SETTINGS_PASSWORD", "")
+    if not expected:
+        raise HTTPException(503, "Set MEDIASYNC_SETTINGS_PASSWORD to enable settings")
+    if not credentials or not hmac.compare_digest(credentials.password, expected):
+        raise HTTPException(401, "Settings authentication required", headers={"WWW-Authenticate": "Basic"})
+    return True
+
+
+def _catalog_view():
+    catalog, sync_status = repo.get_catalog()
+    movies = {}
+    series = {}
+    for item in catalog.get("movie", []):
+        group = movies.setdefault(item["media_key"], {"media_key": item["media_key"], "title": item.get("title"), "year": item.get("year"), "library": None, "upgrade": None})
+        group[item["instance_key"].rsplit(":", 1)[-1]] = item
+    for item in catalog.get("series", []):
+        group = series.setdefault(item["media_key"], {"media_key": item["media_key"], "title": item.get("title"), "year": item.get("year"), "library": None, "upgrade": None, "episodes": {}})
+        group[item["instance_key"].rsplit(":", 1)[-1]] = item
+    for item in catalog.get("episode", []):
+        parent = series.setdefault(item["parent_key"], {"media_key": item["parent_key"], "title": item.get("series_title"), "year": None, "library": None, "upgrade": None, "episodes": {}})
+        episode = parent["episodes"].setdefault(item["media_key"], {"media_key": item["media_key"], "title": item.get("title"), "season_number": item.get("season_number"), "episode_number": item.get("episode_number"), "library": None, "upgrade": None})
+        episode[item["instance_key"].rsplit(":", 1)[-1]] = item
+    for group in series.values():
+        for episode in group["episodes"].values():
+            episode["pair_available"] = bool(episode.get("library") and episode.get("upgrade") and episode["library"].get("has_file") and episode["upgrade"].get("has_file"))
+        group["episodes"] = sorted(group["episodes"].values(), key=lambda e: (e.get("season_number") or 0, e.get("episode_number") or 0))
+        group["pair_available"] = any(episode["pair_available"] for episode in group["episodes"])
+    movies = list(movies.values())
+    series = list(series.values())
+    for item in movies:
+        item["pair_available"] = bool(item.get("library") and item.get("upgrade") and item["library"].get("has_file") and item["upgrade"].get("has_file"))
+    return sorted(movies, key=lambda x: (x.get("title") or "").casefold()), sorted(series, key=lambda x: (x.get("title") or "").casefold()), sync_status
 
 
 class BatchItem(BaseModel):
@@ -110,6 +151,7 @@ def create_batch(items: list[BatchItem], label: str = ""):
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
+    movies, series, sync_status = _catalog_view()
     return templates.TemplateResponse(
         request,
         "index.html",
@@ -117,8 +159,67 @@ def dashboard(request: Request):
             "jobs": repo.list(),
             "pairs": repo.list_arr_media_pairs(),
             "validations": repo.list_pair_validations(20),
+            "movies": movies,
+            "series": series,
+            "sync_status": sync_status,
+            "notice": request.query_params.get("notice", ""),
         },
     )
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, _authorized=Depends(require_settings_access)):
+    saved = {row["instance_key"]: row for row in repo.list_arr_services()}
+    instances = []
+    for key in ARR_INSTANCES:
+        row = saved.get(key, {})
+        instances.append({"key": key, "base_url": row.get("base_url", ""), "has_key": bool(row.get("api_key_ciphertext"))})
+    return templates.TemplateResponse(request, "settings.html", {
+        "instances": instances,
+        "sync_status": repo.get_catalog()[1],
+        "minimum_upgrade_height": repo.get_app_setting("minimum_upgrade_height", "1080"),
+        "notice": request.query_params.get("notice", ""),
+    })
+
+
+@app.post("/settings/connections")
+def save_arr_connection(
+    instance_key: str = Form(...), base_url: str = Form(""), api_key: str = Form(""),
+    clear_key: str = Form(""), _authorized=Depends(require_settings_access),
+):
+    if instance_key not in ARR_INSTANCES:
+        raise HTTPException(422, "Unknown Arr instance")
+    base_url = base_url.strip().rstrip("/")
+    if base_url:
+        parsed = urlsplit(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            raise HTTPException(422, "Enter a valid HTTP(S) service URL without embedded credentials")
+    encrypted = encrypt_secret(api_key.strip()) if api_key.strip() else ("" if clear_key else None)
+    repo.save_arr_service(instance_key, base_url, encrypted)
+    return RedirectResponse("/settings?notice=connection_saved", status_code=303)
+
+
+@app.post("/settings/general")
+def save_general_settings(minimum_upgrade_height: int = Form(...), _authorized=Depends(require_settings_access)):
+    if minimum_upgrade_height < 480 or minimum_upgrade_height > 2160:
+        raise HTTPException(422, "Minimum image height must be between 480 and 2160")
+    repo.set_app_settings({"minimum_upgrade_height": str(minimum_upgrade_height)})
+    return RedirectResponse("/settings?notice=options_saved", status_code=303)
+
+
+@app.post("/settings/catalog-sync")
+def sync_arr_catalog(_authorized=Depends(require_settings_access)):
+    configured = {row["instance_key"]: row for row in repo.list_arr_services()}
+    for instance_key in ARR_INSTANCES:
+        row = configured.get(instance_key)
+        if not row or not row.get("base_url") or not row.get("api_key_ciphertext"):
+            continue
+        try:
+            api_key = decrypt_secret(row["api_key_ciphertext"])
+            sync_instance(instance_key, row["base_url"], api_key, repo)
+        except Exception as exc:
+            repo.record_catalog_sync_error(instance_key, str(exc))
+    return RedirectResponse("/?notice=catalog_sync_finished", status_code=303)
 
 
 @app.post("/pairs/{media_key}/validate")
@@ -127,7 +228,7 @@ def validate_pair_from_web(media_key: str):
         repo.create_pair_validation(media_key)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/?notice=validation_queued", status_code=303)
 
 
 @app.post("/jobs")

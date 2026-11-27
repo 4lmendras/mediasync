@@ -190,7 +190,7 @@ def inspect_source(source):
     return report
 
 
-def assess_upgrade_quality(upgrade_report):
+def assess_upgrade_quality(upgrade_report, minimum_height=1080):
     if upgrade_report.get("error") or not upgrade_report.get("available"):
         return "unverifiable"
     hints = [
@@ -198,19 +198,19 @@ def assess_upgrade_quality(upgrade_report):
         upgrade_report.get("arr_name_quality_height_hint"),
         upgrade_report.get("dimension_height_hint"),
     ]
-    evidence = [hint >= 1080 for hint in hints if hint is not None]
+    evidence = [hint >= minimum_height for hint in hints if hint is not None]
     if not evidence:
         return "unverifiable"
     if all(evidence) and len(evidence) >= 2:
-        return "meets_1080p"
+        return "meets_minimum_height"
     if not any(evidence) and len(evidence) >= 2:
-        return "below_1080p"
+        return "below_minimum_height"
     if len(evidence) >= 2:
         return "metadata_conflict"
     return "insufficient_evidence"
 
 
-def inspect_pair(source_snapshot):
+def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
     sources = {}
     for role in ("library", "upgrade"):
         source = source_snapshot.get(role)
@@ -218,7 +218,7 @@ def inspect_pair(source_snapshot):
             "source_role": role, "available": False, "error": "source_missing",
         }
 
-    upgrade_quality = assess_upgrade_quality(sources["upgrade"])
+    upgrade_quality = assess_upgrade_quality(sources["upgrade"], minimum_upgrade_height)
     issues = []
     for role, report in sources.items():
         if not report.get("available"):
@@ -227,7 +227,7 @@ def inspect_pair(source_snapshot):
             issues.append(f"{role}_{report['error']}")
         if report.get("available") and report.get("audio_stream_count", 0) == 0:
             issues.append(f"{role}_has_no_audio_stream")
-    if upgrade_quality != "meets_1080p":
+    if upgrade_quality != "meets_minimum_height":
         issues.append(f"upgrade_quality_{upgrade_quality}")
 
     return {
@@ -235,6 +235,7 @@ def inspect_pair(source_snapshot):
         "read_only": True,
         "review_required": True,
         "upgrade_quality_assessment": upgrade_quality,
+        "minimum_upgrade_height": minimum_upgrade_height,
         "library_audio_policy": "castellano_guaranteed_by_library_role",
         "sources": sources,
         "review_reasons": issues,

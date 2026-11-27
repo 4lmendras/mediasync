@@ -60,3 +60,33 @@ CREATE INDEX IF NOT EXISTS pair_validations_state_created
   ON pair_validations(state, created_at);
 CREATE INDEX IF NOT EXISTS pair_validations_media_created
   ON pair_validations(media_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS arr_service_settings (
+  instance_key TEXT PRIMARY KEY,
+  base_url TEXT NOT NULL DEFAULT '',
+  api_key_ciphertext TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS arr_catalog_items (
+  instance_key TEXT NOT NULL,
+  media_key TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  parent_key TEXT,
+  season_number INTEGER,
+  episode_number INTEGER,
+  payload_json TEXT NOT NULL,
+  synced_at TEXT NOT NULL,
+  PRIMARY KEY(instance_key, media_key)
+);
+CREATE INDEX IF NOT EXISTS arr_catalog_parent ON arr_catalog_items(parent_key, season_number, episode_number);
+CREATE TABLE IF NOT EXISTS arr_instance_sync (
+  instance_key TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  item_count INTEGER NOT NULL DEFAULT 0,
+  synced_at TEXT
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+  setting_key TEXT PRIMARY KEY,
+  setting_value TEXT NOT NULL
+);

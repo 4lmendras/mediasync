@@ -31,7 +31,8 @@ def main():
             continue
         validation_id = validation["id"]
         try:
-            result = inspect_pair(validation["source_snapshot"])
+            minimum_height = int(repo.get_app_setting("minimum_upgrade_height", "1080"))
+            result = inspect_pair(validation["source_snapshot"], minimum_height)
             repo.complete_pair_validation(validation_id, result)
             logging.info("Preflight %s finished; awaiting manual review.", validation_id)
         except Exception:

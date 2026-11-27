@@ -7,7 +7,7 @@ name = "mediasync"
 version = "0.1.0"
 description = "LAN media synchronization review service"
 requires-python = ">=3.10"
-dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "jinja2>=3.1,<4", "python-multipart>=0.0.9,<1", "PyYAML>=6,<7"]
+dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "jinja2>=3.1,<4", "python-multipart>=0.0.9,<1", "PyYAML>=6,<7", "cryptography>=44,<47"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

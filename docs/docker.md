@@ -30,6 +30,14 @@ docker compose --profile worker up -d --build
 
 Por defecto, la aplicación solo se publica en `127.0.0.1:8080` del host. `.env` permite ajustar `MEDIASYNC_BIND_IP` y `MEDIASYNC_BIND_PORT` (dirección y puerto del host), y `MEDIASYNC_PORT` (puerto de Uvicorn dentro del contenedor). Uvicorn escucha en `0.0.0.0` dentro del contenedor para recibir conexiones de Docker; la publicación se limita a la IP indicada en `MEDIASYNC_BIND_IP`. Para acceso LAN, usa la IP LAN asignada al servidor y limita el firewall a la subred local.
 
+Para habilitar **Opciones**, define `MEDIASYNC_SETTINGS_PASSWORD` y una `MEDIASYNC_CREDENTIALS_KEY` de Fernet en `.env`. Genera la clave de cifrado una sola vez con:
+
+```sh
+python3 -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+```
+
+Conserva la clave de cifrado junto a la copia de seguridad de `var/data`: las API keys configuradas desde la web se guardan cifradas en SQLite. La pantalla está protegida por HTTP Basic. Como el Compose publica HTTP, usa la pantalla solo desde una LAN de confianza o a través de un proxy HTTPS. En **Opciones** puedes guardar las URL y API keys de Radarr/Sonarr de biblioteca y upgrade; **Consultar catálogos ahora** realiza consultas de lectura y persiste un snapshot en SQLite. La API key vacía conserva la clave guardada; marca su casilla para borrarla.
+
 Consultar estado y registros:
 
 ```sh
@@ -65,6 +73,6 @@ El formulario manual actual guarda rutas como texto y no las abre. La prevalidac
 
 - El proceso del contenedor corre como usuario no root `mediasync` (UID/GID 10001).
 - Los contenedores tienen filesystem de solo lectura salvo los volúmenes persistentes y `/tmp` temporal.
-- La API no tiene autenticación todavía; mantenla en una LAN de confianza.
+- La interfaz y API general no tienen autenticación; la pantalla `/settings` exige `MEDIASYNC_SETTINGS_PASSWORD`. Mantén el servicio en una LAN de confianza.
 - `MEDIASYNC_WORKER_ENABLED` activa únicamente la cola de prevalidación de solo lectura. El worker no reclama trabajos de sincronización ni ejecuta RedSync o multiplexado.
 - HTMX está referenciado desde CDN en la plantilla inicial. Los formularios siguen siendo HTML normal si el navegador no puede cargar esa biblioteca; se puede incluir HTMX local antes de desplegar en un entorno sin salida a Internet.

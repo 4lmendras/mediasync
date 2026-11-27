@@ -6,8 +6,40 @@
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
 </head>
 <body>
-  <header><h1>MediaSync</h1><p>Cola local · prevalidación multimedia de solo lectura</p></header>
+  <header><h1>MediaSync</h1><p>Catálogo Radarr/Sonarr · prevalidación multimedia de solo lectura</p><nav><a href="/">Biblioteca</a><a href="/settings">Opciones</a></nav></header>
   <main>
+    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La prevalidación está en cola; el informe aparecerá abajo cuando termine.{% elif notice == "catalog_sync_finished" %}Consulta del catálogo finalizada. Revisa el estado por instancia.{% else %}{{ notice }}{% endif %}</p>{% endif %}
+    <section class="panel">
+      <div class="section-heading"><div><h2>Biblioteca</h2><p>Inventario sincronizado desde las API de Radarr y Sonarr.</p></div>
+        <form method="post" action="/settings/catalog-sync"><button type="submit">Actualizar catálogos</button></form></div>
+      <div class="stats"><span><strong>{{ movies|length }}</strong> películas</span><span><strong>{{ series|length }}</strong> series</span><span><strong>{{ sync_status|length }}</strong> instancias sincronizadas</span></div>
+      <div class="sync-status">{% for status in sync_status %}<span class="state {{ status.state }}">{{ status.instance_key }}: {{ status.state }}{% if status.synced_at %} · {{ status.synced_at }}{% endif %}{% if status.message %} · {{ status.message }}{% endif %}</span>{% else %}<span>Aún no se han sincronizado instancias.</span>{% endfor %}</div>
+      <div class="catalog-controls"><label class="search-label">Buscar<input id="catalog-search" type="search" placeholder="Título de película, serie o episodio"></label><label>Mostrar<select id="catalog-filter"><option value="all">Todo el catálogo</option><option value="paired">Con pareja completa</option><option value="incomplete">Sin pareja completa</option></select></label></div>
+      <h3>Películas</h3>
+      <div class="pair-list" id="movie-list">{% for movie in movies %}
+        <article class="pair-card catalog-item" data-pair="{{ 'yes' if movie.pair_available else 'no' }}" data-search="{{ (movie.title ~ ' ' ~ movie.year|string)|lower }}">
+          <div class="pair-heading"><div><h4>{{ movie.title }}{% if movie.year %} ({{ movie.year }}){% endif %}</h4><code>{{ movie.media_key }}</code></div><span class="state">{% if movie.pair_available %}pareja disponible{% elif movie.library or movie.upgrade %}incompleta{% else %}sin datos de archivo{% endif %}</span></div>
+          <div class="source-grid">{% for role in ["library", "upgrade"] %}{% set source = movie[role] %}<div class="source"><h5>{{ role }}</h5>{% if source %}<p>{{ source.quality or "Calidad sin etiqueta" }}{% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %}</p><p class="path">{{ source.media_path or source.path or "La instancia aún no tiene archivo" }}</p><p>Audio: {{ source.audio_languages|join(", ") if source.audio_languages else "sin datos" }} · Subtítulos: {{ source.subtitle_languages|join(", ") if source.subtitle_languages else "sin datos" }}</p>{% else %}<p>Sin registro en el catálogo sincronizado.</p>{% endif %}</div>{% endfor %}</div>
+          {% if movie.pair_available %}<form method="post" action="/pairs/{{ movie.media_key }}/validate"><button type="submit">Solicitar prevalidación</button></form>{% endif %}
+        </article>
+      {% else %}<p>No hay películas en el catálogo local. Configura las instancias en <a href="/settings">Opciones</a> y actualízalas.</p>{% endfor %}</div>
+      <h3>Series</h3>
+      <div class="pair-list" id="series-list">{% for show in series %}
+        <article class="pair-card catalog-item series-item" data-pair="{{ 'yes' if show.pair_available else 'no' }}" data-search="{{ show.title|lower }}">
+          <div class="pair-heading"><div><h4>{{ show.title }}{% if show.year %} ({{ show.year }}){% endif %}</h4><code>{{ show.media_key }}</code></div><span class="state">{{ show.episodes|length }} episodios cargados</span></div>
+          <details class="episode-disclosure"><summary>Mostrar episodios</summary>
+            {% for season, episodes in show.episodes|groupby("season_number") %}<h5>Temporada {{ "%02d"|format(season|int) }}</h5>
+              <div class="episode-list">{% for episode in episodes %}<article class="episode catalog-item" data-pair="{{ 'yes' if episode.pair_available else 'no' }}" data-search="{{ (show.title ~ ' ' ~ episode.title ~ ' s' ~ episode.season_number ~ 'e' ~ episode.episode_number)|lower }}">
+                <div class="episode-title"><strong>S{{ "%02d"|format(episode.season_number|int) }}E{{ "%02d"|format(episode.episode_number|int) }} · {{ episode.title or "Sin título" }}</strong><code>{{ episode.media_key }}</code></div>
+                <div class="episode-sources">{% for role in ["library", "upgrade"] %}{% set source = episode[role] %}<span><b>{{ role }}:</b> {% if source and source.has_file %}{{ source.quality or "calidad desconocida" }}{% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %} · {{ source.media_path or source.path }}{% elif source %}sin archivo{% else %}sin registro{% endif %}</span>{% endfor %}</div>
+                {% if episode.pair_available %}<form method="post" action="/pairs/{{ episode.media_key }}/validate"><button type="submit">Prevalidar episodio</button></form>{% endif %}
+              </article>{% endfor %}</div>
+            {% else %}<p>Sin episodios en el catálogo.</p>{% endfor %}
+          </details>
+        </article>
+      {% else %}<p>No hay series en el catálogo sincronizado.</p>{% endfor %}</div>
+    </section>
+
     <section class="panel">
       <h2>Parejas detectadas</h2>
       <p class="notice">La prevalidación comprueba rutas, calidad y pistas. El rol library garantiza audio castellano aunque sus etiquetas no lo indiquen. No ejecuta RedSync ni modifica archivos. Cada solicitud requiere revisión manual.</p>
@@ -114,4 +146,23 @@
       </tbody></table>
     </section>
   </main>
+  <script>
+    const search = document.getElementById('catalog-search');
+    const filter = document.getElementById('catalog-filter');
+    const refreshCatalog = () => {
+      const q = search.value.trim().toLocaleLowerCase();
+      const mode = filter.value;
+      const matches = (el) => (!q || el.dataset.search.includes(q)) && (mode === 'all' || (mode === 'paired' ? el.dataset.pair === 'yes' : el.dataset.pair !== 'yes'));
+      document.querySelectorAll('#movie-list > .catalog-item').forEach((el) => { el.hidden = !matches(el); });
+      document.querySelectorAll('#series-list > .series-item').forEach((card) => {
+        const episodes = [...card.querySelectorAll('.episode')];
+        episodes.forEach((episode) => { episode.hidden = !matches(episode); });
+        const matchingEpisode = episodes.some((episode) => !episode.hidden);
+        card.hidden = !matches(card) && !matchingEpisode;
+        if (q && matchingEpisode) card.querySelector('details').open = true;
+      });
+    };
+    search?.addEventListener('input', refreshCatalog);
+    filter?.addEventListener('change', refreshCatalog);
+  </script>
 </body></html>

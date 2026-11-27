@@ -237,6 +237,72 @@ class SQLiteJobRepository:
             pairs.append(item)
         return pairs
 
+    def save_arr_service(self, instance_key, base_url, api_key_ciphertext):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            old = conn.execute("SELECT api_key_ciphertext FROM arr_service_settings WHERE instance_key=?", (instance_key,)).fetchone()
+            ciphertext = api_key_ciphertext if api_key_ciphertext is not None else (old[0] if old else "")
+            conn.execute(
+                "INSERT INTO arr_service_settings(instance_key,base_url,api_key_ciphertext,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(instance_key) DO UPDATE SET base_url=excluded.base_url,api_key_ciphertext=excluded.api_key_ciphertext,updated_at=excluded.updated_at",
+                (instance_key, base_url.rstrip("/"), ciphertext, now),
+            )
+
+    def get_arr_service(self, instance_key):
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM arr_service_settings WHERE instance_key=?", (instance_key,)).fetchone()
+        return dict(row) if row else None
+
+    def list_arr_services(self):
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM arr_service_settings ORDER BY instance_key").fetchall()
+        return [dict(row) for row in rows]
+
+    def save_catalog_items(self, instance_key, items):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM arr_catalog_items WHERE instance_key=?", (instance_key,))
+            conn.executemany(
+                "INSERT INTO arr_catalog_items(instance_key,media_key,media_type,parent_key,season_number,episode_number,payload_json,synced_at) VALUES(?,?,?,?,?,?,?,?)",
+                [(instance_key, item["media_key"], item["media_type"], item.get("parent_key"), item.get("season_number"), item.get("episode_number"), json.dumps(item, ensure_ascii=False), now) for item in items],
+            )
+            conn.execute(
+                "INSERT INTO arr_instance_sync(instance_key,state,message,item_count,synced_at) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(instance_key) DO UPDATE SET state=excluded.state,message=excluded.message,synced_at=excluded.synced_at",
+                (instance_key, "ok", "", len(items), now),
+            )
+            conn.commit()
+
+    def record_catalog_sync_error(self, instance_key, message):
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO arr_instance_sync(instance_key,state,message,item_count,synced_at) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(instance_key) DO UPDATE SET state=excluded.state,message=excluded.message,synced_at=excluded.synced_at",
+                (instance_key, "error", message[:500], 0, datetime.now(timezone.utc).isoformat()),
+            )
+
+    def get_catalog(self):
+        with self._connect() as conn:
+            rows = conn.execute("SELECT payload_json,instance_key,synced_at FROM arr_catalog_items ORDER BY media_type,payload_json").fetchall()
+            sync = conn.execute("SELECT * FROM arr_instance_sync ORDER BY instance_key").fetchall()
+        result = {}
+        for row in rows:
+            item = json.loads(row["payload_json"])
+            item["instance_key"] = row["instance_key"]
+            item["synced_at"] = row["synced_at"]
+            result.setdefault(item["media_type"], []).append(item)
+        return result, [dict(row) for row in sync]
+
+    def get_app_setting(self, key, default=""):
+        with self._connect() as conn:
+            row = conn.execute("SELECT setting_value FROM app_settings WHERE setting_key=?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_app_settings(self, values):
+        with self._connect() as conn:
+            conn.executemany("INSERT INTO app_settings(setting_key,setting_value) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", values.items())
+
 
     def create_pair_validation(self, media_key):
         pair = next((item for item in self.list_arr_media_pairs()

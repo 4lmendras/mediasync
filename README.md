@@ -1,6 +1,6 @@
 # MediaSync — esqueleto inicial
 
-Base de proyecto para Ubuntu Server. MediaSync captura webhooks Radarr/Sonarr, normaliza y empareja fuentes y ofrece una prevalidación solicitada manualmente, solo de lectura. Aún no sincroniza pistas ni sustituye archivos.
+MediaSync consulta los catálogos completos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece una prevalidación manual de solo lectura. La web muestra películas y series; los episodios se despliegan dentro de cada serie. Aún no sincroniza pistas ni sustituye archivos.
 
 ## Arquitectura
 
@@ -9,6 +9,7 @@ Base de proyecto para Ubuntu Server. MediaSync captura webhooks Radarr/Sonarr, n
 - `database`: SQLite para estados, lotes, eventos y decisiones.
 - `engines.redsync`: frontera encapsulada; no contiene llamadas ni flags inventados.
 - services: prevalidación multimedia de solo lectura; el validador de sincronía y el multiplexor siguen pendientes.
+- integrations: consultas GET a las API de Radarr/Sonarr y cifrado local de sus API keys.
 - `web`: interfaz HTMX inicial para consultar estados y resolver revisiones.
 - Fuentes: `/mnt/storage/biblioteca` (versión actual con castellano) y `/mnt/storage/upgrade` (importación HD temporal), montadas como `/media/library` y `/media/upgrade` dentro de los contenedores.
 
@@ -36,6 +37,14 @@ El host de escucha viene ligado a loopback; para acceder desde LAN, cambia `MEDI
 Consulta `docs/docker.md`. Compose usa Debian Slim para la API y define el worker multimedia como servicio separado opcional. Ese worker compila e incluye RedSync `v0.2.2`. SQLite, temporales, resultados y logs quedan en `var/` del proyecto. Las fuentes de medios se configuran con `MEDIASYNC_LIBRARY_HOST` y `MEDIASYNC_UPGRADE_HOST` en `.env`; el puerto se publica por defecto solo en loopback.
 
 El worker puede ejecutar prevalidaciones solicitadas manualmente en modo de solo lectura. No reclama trabajos de sincronización ni modifica archivos. RedSync está dentro de la imagen, pero el adaptador de MediaSync no lo invoca.
+
+La pantalla **Opciones** permite configurar las cuatro instancias (Radarr/Sonarr, biblioteca/upgrade) y actualizar sus catálogos manualmente. Crea `MEDIASYNC_SETTINGS_PASSWORD` y `MEDIASYNC_CREDENTIALS_KEY` en `.env`. Para generar una clave Fernet con Python estándar:
+
+```sh
+python3 -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+```
+
+Conserva esa clave: las API keys quedan cifradas en SQLite y no se pueden descifrar sin ella. La contraseña protege las opciones mediante HTTP Basic; si accedes desde otros equipos, usa la interfaz solo en una LAN de confianza o detrás de HTTPS.
 
 ## Arranque de desarrollo
 
