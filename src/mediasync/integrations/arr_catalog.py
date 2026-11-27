@@ -14,7 +14,7 @@ class ArrApiError(RuntimeError):
 def _get_json(base_url, api_key, path, query=None):
     url = base_url.rstrip("/") + "/api/v3/" + path.lstrip("/")
     if query:
-        url += "?" + urlencode(query)
+        url += "?" + urlencode(query, doseq=True)
     request = Request(url, headers={"X-Api-Key": api_key, "Accept": "application/json"}, method="GET")
     try:
         with urlopen(request, timeout=45) as response:
@@ -50,7 +50,12 @@ def _media_info(file_data):
 
 def _movie_catalog(base_url, api_key, role, repo):
     movies = _get_json(base_url, api_key, "movie")
-    files = _get_json(base_url, api_key, "moviefile")
+    movie_ids = [movie["id"] for movie in movies if movie.get("id") is not None]
+    files = []
+    # Radarr requires at least one filter for /moviefile. The API accepts an
+    # array of movieId values, fetched in bounded batches to keep URLs small.
+    for offset in range(0, len(movie_ids), 100):
+        files.extend(_get_json(base_url, api_key, "moviefile", {"movieId": movie_ids[offset:offset + 100]}))
     files_by_movie = {str(item.get("movieId")): item for item in files if item.get("movieId") is not None}
     result = []
     for movie in movies:
