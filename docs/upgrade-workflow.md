@@ -79,3 +79,5 @@ Cada JSON se guarda en SQLite con aplicación, rol, hora, tipo de evento y hash.
 
 
 La API normaliza eventos de importación Radarr/Sonarr en `arr_media_sources`: usa TMDb/IMDb para películas y TVDB de serie más temporada/episodio para episodios. Usa `movieFile.path`/`episodeFile.path` y traduce `MEDIASYNC_ARR_LIBRARY_ROOT` a `/media/library` o `MEDIASYNC_ARR_UPGRADE_ROOT` a `/media/upgrade`. Ignora `sourcePath`, que apunta a descargas. Los eventos originales se conservan. La normalización no abre rutas, no crea trabajos ni procesa medios. Consulta los registros normalizados en `GET /api/integrations/sources` y el estado de emparejamiento en `GET /api/integrations/pairs`. Un par queda como awaiting_validation: el endpoint informa de ambas fuentes, pero no crea trabajos ni procesa medios.
+
+El rol library corresponde a las instancias configuradas para administrar únicamente archivos con audio castellano. Esa regla prevalece sobre etiquetas de idioma erróneas o ausentes en Radarr/MediaInfo; por eso el campo library_spanish_audio puede indicar assumed_by_library_role. La inspección posterior aún debe identificar la pista concreta para revisión.

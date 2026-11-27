@@ -182,6 +182,10 @@ class SQLiteJobRepository:
     def _spanish_audio_status(source):
         if not source:
             return "unknown"
+        # The library-role Arr instance is configured to contain Spanish audio.
+        # Its media tags are informational and can be wrong or unset.
+        if source.get("source_role") == "library":
+            return "assumed_by_library_role"
         languages = [str(value).strip().lower() for value in source.get("audio_languages", [])]
         if any(value in {"spa", "es", "spanish", "español", "castellano"} for value in languages):
             return "detected"
