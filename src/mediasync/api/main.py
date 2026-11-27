@@ -67,6 +67,27 @@ def list_arr_media_pairs():
     return repo.list_arr_media_pairs()
 
 
+@app.post("/api/integrations/pairs/{media_key}/validate", status_code=202)
+def request_pair_validation(media_key: str):
+    try:
+        return repo.create_pair_validation(media_key)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/integrations/validations")
+def list_pair_validations(limit: int = 100):
+    return repo.list_pair_validations(limit)
+
+
+@app.get("/api/integrations/validations/{validation_id}")
+def get_pair_validation(validation_id: int):
+    validation = repo.get_pair_validation(validation_id)
+    if not validation:
+        raise HTTPException(404, "validation not found")
+    return validation
+
+
 @app.get("/api/jobs")
 def list_jobs():
     return [j.__dict__ | {"state": j.state.value} for j in repo.list()]
@@ -89,7 +110,24 @@ def create_batch(items: list[BatchItem], label: str = ""):
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
-    return templates.TemplateResponse(request, "index.html", {"jobs": repo.list()})
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "jobs": repo.list(),
+            "pairs": repo.list_arr_media_pairs(),
+            "validations": repo.list_pair_validations(20),
+        },
+    )
+
+
+@app.post("/pairs/{media_key}/validate")
+def validate_pair_from_web(media_key: str):
+    try:
+        repo.create_pair_validation(media_key)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post("/jobs")

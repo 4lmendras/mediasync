@@ -2,7 +2,7 @@
 import hashlib
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from mediasync.core.contracts import CreateJob, ProgressEvent
@@ -236,3 +236,110 @@ class SQLiteJobRepository:
             item["library_spanish_audio"] = self._spanish_audio_status(library)
             pairs.append(item)
         return pairs
+
+
+    def create_pair_validation(self, media_key):
+        pair = next((item for item in self.list_arr_media_pairs()
+                     if item["media_key"] == media_key), None)
+        if not pair or not pair.get("library") or not pair.get("upgrade"):
+            raise ValueError("pair requires both library and upgrade sources")
+        snapshot = {"media_key": media_key, "library": pair["library"], "upgrade": pair["upgrade"]}
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute(
+                "SELECT id,state FROM pair_validations WHERE media_key=? "
+                "AND state IN ('queued','inspecting') ORDER BY id DESC LIMIT 1",
+                (media_key,),
+            ).fetchone()
+            if active:
+                conn.commit()
+                return {"id": active["id"], "state": active["state"], "duplicate": True}
+            cur = conn.execute(
+                "INSERT INTO pair_validations(media_key,state,source_snapshot_json,result_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (media_key, "queued", json.dumps(snapshot, ensure_ascii=False), "{}", now, now),
+            )
+            validation_id = cur.lastrowid
+            conn.commit()
+        return {"id": validation_id, "state": "queued", "duplicate": False}
+
+    def requeue_stale_pair_validations(self, stale_seconds=900):
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(seconds=stale_seconds)).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE pair_validations SET state='queued',updated_at=? "
+                "WHERE state='inspecting' AND updated_at<?",
+                (now.isoformat(), cutoff),
+            )
+        return cur.rowcount
+
+    def claim_next_pair_validation(self):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM pair_validations WHERE state='queued' ORDER BY created_at,id LIMIT 1"
+            ).fetchone()
+            if not row:
+                conn.commit()
+                return None
+            conn.execute(
+                "UPDATE pair_validations SET state='inspecting',updated_at=? WHERE id=? AND state='queued'",
+                (now, row["id"]),
+            )
+            claimed = conn.execute(
+                "SELECT * FROM pair_validations WHERE id=?", (row["id"],)
+            ).fetchone()
+            conn.commit()
+        result = dict(claimed)
+        result["source_snapshot"] = json.loads(result.pop("source_snapshot_json"))
+        result["result"] = json.loads(result.pop("result_json"))
+        return result
+
+    def complete_pair_validation(self, validation_id, result):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE pair_validations SET state='awaiting_review',result_json=?,updated_at=? "
+                "WHERE id=? AND state='inspecting'",
+                (json.dumps(result, ensure_ascii=False), now, validation_id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("validation state transition conflict")
+
+    def fail_pair_validation(self, validation_id, error):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE pair_validations SET state='failed',error=?,updated_at=? "
+                "WHERE id=? AND state='inspecting'",
+                (str(error)[:2000], now, validation_id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("validation state transition conflict")
+
+    def list_pair_validations(self, limit=100):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM pair_validations ORDER BY created_at DESC,id DESC LIMIT ?",
+                (min(max(int(limit), 1), 500),),
+            ).fetchall()
+        return [self._validation(row) for row in rows]
+
+    def get_pair_validation(self, validation_id):
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pair_validations WHERE id=?", (validation_id,)
+            ).fetchone()
+        return self._validation(row) if row else None
+
+    @staticmethod
+    def _validation(row):
+        if not row:
+            return None
+        item = dict(row)
+        item["source_snapshot"] = json.loads(item.pop("source_snapshot_json"))
+        item["result"] = json.loads(item.pop("result_json"))
+        return item

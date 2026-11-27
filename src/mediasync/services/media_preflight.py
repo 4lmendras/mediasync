@@ -1,0 +1,241 @@
+"""Read-only inspection of a matched library/upgrade source pair."""
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+
+MEDIA_ROOTS = {"library": Path("/media/library"), "upgrade": Path("/media/upgrade")}
+QUALITY_PATTERN = re.compile(r"(?<!\d)(2160|1440|1080|720|576|480|360)p", re.IGNORECASE)
+
+
+def _arr_quality_height(quality):
+    value = str(quality or "")
+    match = QUALITY_PATTERN.search(value)
+    if match:
+        return int(match.group(1))
+    upper = value.upper()
+    if "SDTV" in upper or "DVD" in upper:
+        return 576
+    return None
+
+
+def _dimension_height_hint(width, height):
+    if not width or not height:
+        return None
+    if width >= 3840 and height >= 1600:
+        return 2160
+    # Cropped widescreen encodes commonly have about 800 active lines at 1920px.
+    if width >= 1920 and height >= 800:
+        return 1080
+    if width >= 1280 and height >= 530:
+        return 720
+    if width >= 720 and height >= 560:
+        return 576
+    if width >= 640 and height >= 400:
+        return 480
+    if width >= 540 and height >= 300:
+        return 480
+    return None
+
+
+def _run_json(command, timeout):
+    result = subprocess.run(
+        command, check=False, capture_output=True, text=True, timeout=timeout,
+    )
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout or "command failed").strip()
+        raise RuntimeError(message[-2000:])
+    return json.loads(result.stdout)
+
+
+def _allowed_path(source):
+    role = source.get("source_role")
+    root = MEDIA_ROOTS.get(role)
+    path_text = source.get("media_path")
+    if source.get("path_mapping_status") != "mapped" or not path_text:
+        return None, "path_not_mapped"
+    if root is None:
+        return None, "invalid_source_role"
+    path = Path(path_text)
+    try:
+        real_root = root.resolve(strict=True)
+        real_path = path.resolve(strict=True)
+        if os.path.commonpath((str(real_root), str(real_path))) != str(real_root):
+            return None, "path_outside_read_only_source"
+    except FileNotFoundError:
+        return None, "media_root_or_file_missing"
+    except (OSError, ValueError):
+        return None, "file_missing_or_unresolvable"
+    if not real_path.is_file():
+        return None, "not_a_regular_file"
+    if not os.access(real_path, os.R_OK):
+        return None, "file_not_readable"
+    return real_path, None
+
+
+def _stream_summary(stream):
+    tags = stream.get("tags") or {}
+    summary = {
+        "index": stream.get("index"),
+        "type": stream.get("codec_type"),
+        "codec": stream.get("codec_name"),
+        "language_tag": tags.get("language"),
+        "title": tags.get("title"),
+        "default": bool((stream.get("disposition") or {}).get("default", 0)),
+        "forced": bool((stream.get("disposition") or {}).get("forced", 0)),
+    }
+    for key in (
+        "width", "height", "display_aspect_ratio", "sample_aspect_ratio",
+        "channels", "channel_layout", "sample_rate", "pix_fmt",
+    ):
+        if stream.get(key) is not None:
+            summary[key] = stream[key]
+    return summary
+
+
+def _mediainfo_summary(path):
+    try:
+        data = _run_json(["mediainfo", "--Output=JSON", str(path)], timeout=90)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        return {"available": False, "error": str(exc)[:500]}
+    tracks = ((data.get("media") or {}).get("track") or [])
+    selected = []
+    for track in tracks:
+        kind = track.get("@type")
+        if kind not in {"Video", "Audio", "Text"}:
+            continue
+        item = {"type": kind}
+        for key in (
+            "Format", "CodecID", "Width", "Height", "DisplayAspectRatio",
+            "Language", "Language_String3", "Channel(s)", "ChannelLayout",
+            "SamplingRate",
+        ):
+            if track.get(key) is not None:
+                item[key] = track[key]
+        selected.append(item)
+    return {"available": True, "tracks": selected}
+
+
+def inspect_source(source):
+    role = source.get("source_role")
+    report = {
+        "source_role": role,
+        "source_app": source.get("source_app"),
+        "arr_path": source.get("arr_path"),
+        "media_path": source.get("media_path"),
+        "path_mapping_status": source.get("path_mapping_status"),
+        "arr_quality": source.get("quality"),
+        "arr_quality_height_hint": _arr_quality_height(source.get("quality")),
+        "arr_name": Path(source.get("arr_path") or "").name,
+        "arr_name_quality_height_hint": _arr_quality_height(Path(source.get("arr_path") or "").name),
+        "available": False,
+    }
+    path, path_error = _allowed_path(source)
+    if path_error:
+        report["error"] = path_error
+        return report
+
+    try:
+        initial_stat = path.stat()
+    except OSError:
+        report["error"] = "file_disappeared_before_inspection"
+        return report
+    initial_signature = (initial_stat.st_dev, initial_stat.st_ino, initial_stat.st_size, initial_stat.st_mtime_ns)
+    report.update({
+        "available": True,
+        "size_bytes": initial_stat.st_size,
+        "modified_ns": initial_stat.st_mtime_ns,
+    })
+    try:
+        probe = _run_json(
+            ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+            timeout=120,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        report["error"] = f"ffprobe_failed: {str(exc)[:1000]}"
+        return report
+
+    streams = probe.get("streams") or []
+    report["streams"] = [_stream_summary(stream) for stream in streams]
+    report["format"] = {
+        key: (probe.get("format") or {}).get(key)
+        for key in ("format_name", "duration", "size", "bit_rate")
+        if (probe.get("format") or {}).get(key) is not None
+    }
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+    if video:
+        width, height = video.get("width"), video.get("height")
+        report["video_dimensions"] = {"width": width, "height": height}
+        report["dimension_height_hint"] = _dimension_height_hint(width, height)
+        report["display_aspect_ratio"] = video.get("display_aspect_ratio")
+    else:
+        report["video_dimensions"] = None
+        report["dimension_height_hint"] = None
+        report["error"] = "no_video_stream"
+
+    report["audio_stream_count"] = sum(1 for stream in streams if stream.get("codec_type") == "audio")
+    report["subtitle_stream_count"] = sum(1 for stream in streams if stream.get("codec_type") == "subtitle")
+    report["mediainfo"] = _mediainfo_summary(path)
+    try:
+        final_stat = path.stat()
+        final_signature = (final_stat.st_dev, final_stat.st_ino, final_stat.st_size, final_stat.st_mtime_ns)
+        report["stable_during_inspection"] = final_signature == initial_signature
+        if not report["stable_during_inspection"]:
+            report["error"] = "file_changed_during_inspection"
+    except OSError:
+        report["stable_during_inspection"] = False
+        report["error"] = "file_disappeared_during_inspection"
+    return report
+
+
+def assess_upgrade_quality(upgrade_report):
+    if upgrade_report.get("error") or not upgrade_report.get("available"):
+        return "unverifiable"
+    hints = [
+        upgrade_report.get("arr_quality_height_hint"),
+        upgrade_report.get("arr_name_quality_height_hint"),
+        upgrade_report.get("dimension_height_hint"),
+    ]
+    evidence = [hint >= 1080 for hint in hints if hint is not None]
+    if not evidence:
+        return "unverifiable"
+    if all(evidence) and len(evidence) >= 2:
+        return "meets_1080p"
+    if not any(evidence) and len(evidence) >= 2:
+        return "below_1080p"
+    if len(evidence) >= 2:
+        return "metadata_conflict"
+    return "insufficient_evidence"
+
+
+def inspect_pair(source_snapshot):
+    sources = {}
+    for role in ("library", "upgrade"):
+        source = source_snapshot.get(role)
+        sources[role] = inspect_source(source) if source else {
+            "source_role": role, "available": False, "error": "source_missing",
+        }
+
+    upgrade_quality = assess_upgrade_quality(sources["upgrade"])
+    issues = []
+    for role, report in sources.items():
+        if not report.get("available"):
+            issues.append(f"{role}_source_unavailable")
+        if report.get("error"):
+            issues.append(f"{role}_{report['error']}")
+        if report.get("available") and report.get("audio_stream_count", 0) == 0:
+            issues.append(f"{role}_has_no_audio_stream")
+    if upgrade_quality != "meets_1080p":
+        issues.append(f"upgrade_quality_{upgrade_quality}")
+
+    return {
+        "outcome": "awaiting_review",
+        "read_only": True,
+        "review_required": True,
+        "upgrade_quality_assessment": upgrade_quality,
+        "library_audio_policy": "castellano_guaranteed_by_library_role",
+        "sources": sources,
+        "review_reasons": issues,
+    }

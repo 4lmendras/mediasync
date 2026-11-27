@@ -21,7 +21,7 @@ Configura `MEDIASYNC_DB` con la ruta absoluta del SQLite para servicios systemd.
 
 ## Servicios
 
-Instala las unidades de `systemd/` en `/etc/systemd/system/`, ajusta usuario, grupo y `WorkingDirectory` a la ruta de despliegue, configura `MEDIASYNC_HOST` con una IP LAN concreta y revisa permisos. Activa primero en entorno de prueba. El worker permanece inactivo y no reclama ni modifica trabajos. Para Docker, usa `docs/docker.md`.
+Instala las unidades de `systemd/` en `/etc/systemd/system/`, ajusta usuario, grupo y `WorkingDirectory` a la ruta de despliegue, configura `MEDIASYNC_HOST` con una IP LAN concreta y revisa permisos. El servicio systemd del worker permanece deshabilitado por defecto; si se habilita, su implementación actual solo inspecciona prevalidaciones manuales y no reclama trabajos de sincronización. Para Docker, usa `docs/docker.md`.
 
 ## Verificación de herramientas (fase posterior)
 

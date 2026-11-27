@@ -6,17 +6,102 @@
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
 </head>
 <body>
-  <header><h1>MediaSync</h1><p>Cola local · revisión manual habilitada</p></header>
+  <header><h1>MediaSync</h1><p>Cola local · prevalidación multimedia de solo lectura</p></header>
   <main>
-    <section class="panel"><h2>Nuevo trabajo</h2>
-      <p class="notice">Esqueleto inicial: los trabajos se guardan, pero el procesamiento está deshabilitado.</p>
+    <section class="panel">
+      <h2>Parejas detectadas</h2>
+      <p class="notice">La prevalidación comprueba rutas, calidad y pistas. El rol library garantiza audio castellano aunque sus etiquetas no lo indiquen. No ejecuta RedSync ni modifica archivos. Cada solicitud requiere revisión manual.</p>
+      {% if pairs %}
+      <div class="pair-list">
+        {% for pair in pairs %}
+        <article class="pair-card">
+          <div class="pair-heading">
+            <div><h3>{{ pair.title }}{% if pair.year %} ({{ pair.year }}){% endif %}</h3><code>{{ pair.media_key }}</code></div>
+            <span class="state">{{ pair.pair_state }}</span>
+          </div>
+          <div class="source-grid">
+            {% for role in ["library", "upgrade"] %}
+              {% set source = pair[role] %}
+              <div class="source">
+                <h4>{{ role }}</h4>
+                {% if source %}
+                  <p><strong>{{ source.quality or "Calidad sin etiqueta" }}</strong>
+                    {% if source.width and source.height %} · {{ source.width }}×{{ source.height }}{% endif %}</p>
+                  <p class="path">{{ source.media_path or source.arr_path or "Ruta sin mapear" }}</p>
+                  <p>Audio: {{ source.audio_languages|join(", ") if source.audio_languages else "sin datos" }} · Subtítulos: {{ source.subtitle_languages|join(", ") if source.subtitle_languages else "sin datos" }}</p>
+                  <p>Ruta: {{ source.path_mapping_status }}</p>
+                {% else %}
+                  <p>Esperando esta fuente.</p>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+          {% if pair.library and pair.upgrade %}
+          <form method="post" action="/pairs/{{ pair.media_key }}/validate" class="inline-form">
+            <button type="submit">Solicitar prevalidación</button>
+          </form>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p>Aún no hay importaciones normalizadas de Radarr/Sonarr.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <h2>Informes de prevalidación</h2>
+      {% for validation in validations %}
+      <details class="validation">
+        <summary>#{{ validation.id }} · {{ validation.media_key }} · {{ validation.state }} · {{ validation.updated_at }}</summary>
+        {% if validation.error %}<p class="error">{{ validation.error }}</p>{% endif %}
+        {% if validation.result %}
+          <p>Calidad de upgrade: <strong>{{ validation.result.upgrade_quality_assessment }}</strong> · Revisión manual: sí</p>
+          {% if validation.result.review_reasons %}
+            <ul>{% for reason in validation.result.review_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+          {% endif %}
+          <div class="source-grid">
+            {% for role, report in validation.result.sources.items() %}
+            <div class="source">
+              <h4>{{ role }} · {% if report.available %}legible{% else %}no disponible{% endif %}</h4>
+              {% if report.error %}<p class="error">{{ report.error }}</p>{% endif %}
+              {% if report.video_dimensions %}<p>Video: {{ report.video_dimensions.width }}×{{ report.video_dimensions.height }}
+                · aspecto {{ report.display_aspect_ratio or "sin dato" }}
+                · pista estimada {{ report.dimension_height_hint or "sin clasificar" }}</p>{% endif %}
+              <p>Calidad Arr: {{ report.arr_quality or "sin etiqueta" }} ({{ report.arr_quality_height_hint or "sin nivel numérico" }}) · Nombre: {{ report.arr_name or "sin nombre" }} ({{ report.arr_name_quality_height_hint or "sin pista de resolución" }})</p>
+              {% if report.stable_during_inspection is defined %}<p>Estabilidad durante la inspección: {{ "estable" if report.stable_during_inspection else "cambió" }}</p>{% endif %}
+              {% if report.format %}<p>Contenedor: {{ report.format.format_name or "?" }} · duración: {{ report.format.duration or "?" }} s · tamaño: {{ report.size_bytes or "?" }} bytes</p>{% endif %}
+              {% if report.streams %}
+              <table class="stream-table"><thead><tr><th>#</th><th>Tipo</th><th>Codec</th><th>Idioma</th><th>Título</th><th>Detalles</th></tr></thead><tbody>
+                {% for stream in report.streams %}
+                <tr><td>{{ stream.index }}</td><td>{{ stream.type }}</td><td>{{ stream.codec }}</td><td>{{ stream.language_tag or "sin etiqueta" }}</td><td>{{ stream.title or "" }}</td>
+                  <td>{% if stream.width and stream.height %}{{ stream.width }}×{{ stream.height }}{% endif %}{% if stream.channels %}{{ stream.channels }} canales{% endif %}{% if stream.channel_layout %} {{ stream.channel_layout }}{% endif %}</td></tr>
+                {% endfor %}
+              </tbody></table>
+              {% endif %}
+              {% if report.mediainfo and report.mediainfo.available %}
+                <p>MediaInfo: {{ report.mediainfo.tracks|length }} pistas informadas.</p>
+              {% elif report.mediainfo and report.mediainfo.error %}
+                <p class="muted">MediaInfo no disponible: {{ report.mediainfo.error }}</p>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </details>
+      {% else %}
+      <p>Aún no se han solicitado inspecciones.</p>
+      {% endfor %}
+    </section>
+
+    <section class="panel">
+      <h2>Trabajos manuales</h2>
+      <p class="notice">El worker solo consume prevalidaciones de parejas. Los trabajos de sincronización todavía no se ejecutan.</p>
       <form method="post" action="/jobs">
         <label>Archivo de referencia <input name="reference_path" required placeholder="Ruta en el servidor"></label>
         <label>Archivo secundario (audio y subtítulos) <input name="secondary_path" required placeholder="Ruta en el servidor"></label>
-        <button type="submit">Añadir a la cola</button>
+        <button type="submit">Registrar trabajo manual</button>
       </form>
-    </section>
-    <section class="panel"><h2>Trabajos</h2>
       <table><thead><tr><th>Estado</th><th>Referencia</th><th>Secundario</th><th>Etapa</th><th>Decisión</th></tr></thead><tbody>
       {% for job in jobs %}<tr><td><span class="state">{{ job.state.value }}</span></td><td>{{ job.reference_path }}</td><td>{{ job.secondary_path }}</td><td>{{ job.stage }}</td><td>
         {% if job.state.value in ["awaiting_review", "ready_for_approval"] %}

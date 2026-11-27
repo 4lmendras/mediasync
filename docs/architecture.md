@@ -16,4 +16,4 @@ Navegador LAN → FastAPI/HTMX → SQLite ← worker (systemd o Docker)
 
 Las tablas `jobs`, `batches`, `events` y `decisions` son el contrato persistente inicial. Para lotes se crea un `batch_id` común y cada elemento conserva estado y decisión propios.
 
-El flujo descrito es el contrato objetivo. En el esqueleto entregado el worker permanece inactivo y ningún trabajo se procesa.
+El worker puede ejecutar únicamente prevalidaciones manuales de parejas en modo de solo lectura. El flujo de sincronización, RedSync y multiplexado siguen desactivados.

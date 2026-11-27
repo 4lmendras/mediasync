@@ -4,6 +4,9 @@
 
 - `GET /health` → estado de disponibilidad; `processing_enabled` permanece `false`.
 - `GET /api/jobs` → lista de trabajos y estado.
+- `GET /api/integrations/sources` y `GET /api/integrations/pairs` → fuentes normalizadas y agrupadas por identidad.
+- `POST /api/integrations/pairs/{media_key}/validate` → encola una prevalidación manual de solo lectura.
+- `GET /api/integrations/validations` y `GET /api/integrations/validations/{id}` → estado e informe para revisión.
 - `POST /api/jobs?reference_path=…&secondary_path=…` → registra un trabajo (`201`). No abre las rutas.
 - `GET /` → dashboard HTMX.
 - `POST /jobs` → alta desde el formulario.
@@ -13,7 +16,7 @@ El futuro alta por lote debe ser atómica respecto a sus metadatos, devolver `ba
 
 ## Worker
 
-Consume `JobRepository.claim_next()`, publica `ProgressEvent` y llama a `SyncEngine`. `SyncAssessment` distingue `accepted`, `review` y `failed`. La información específica de RedSync se preserva en `summary` para auditarla; la política de aceptación vive en el validador de MediaSync, no en la plantilla web.
+En esta fase el worker solo consume pair_validations tras una solicitud API explícita. Comprueba rutas y ejecuta FFprobe/MediaInfo sobre montajes de solo lectura; guarda el informe en awaiting_review. No consume la tabla general jobs, no llama a RedSync y no multiplexa.
 
 El muxer separa `build_plan` de `execute_approved_plan`: la segunda operación requiere un `approval_id` persistido y `preserve_all_source_tracks=true`. Toda transición debe comprobar el estado esperado y producir conflicto si otra decisión cambió el trabajo.
 

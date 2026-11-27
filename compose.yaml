@@ -63,7 +63,9 @@ services:
     command: ["-m", "mediasync.workers.runner"]
     environment:
       MEDIASYNC_DB: /data/mediasync.sqlite3
-      MEDIASYNC_WORKER_ENABLED: "false"
+      # This worker can only inspect manually requested pairs, read-only.
+      MEDIASYNC_WORKER_ENABLED: ${MEDIASYNC_WORKER_ENABLED:-true}
+      MEDIASYNC_WORKER_POLL_SECONDS: ${MEDIASYNC_WORKER_POLL_SECONDS:-3}
     volumes:
       - ./var/data:/data
       - ./var/work:/work

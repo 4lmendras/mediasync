@@ -25,7 +25,7 @@ La carpeta `upgrade` debe estar en el mismo filesystem que `biblioteca` para que
 
 Mantén la instancia actual como propietaria de la biblioteca en castellano. Configura una segunda instancia por tipo de contenido (una Radarr HD y/o una Sonarr HD) para seleccionar las fuentes de alta calidad y usar `/mnt/storage/upgrade` como raíz. No hace falta crear una instancia por cada idioma: el idioma de las pistas se decide al inspeccionar los archivos y las pistas españolas se obtienen normalmente del mismo archivo de biblioteca.
 
-En cada aplicación, configura las notificaciones webhook de importación en la URL de captura descrita al final de esta guía. La API valida el token de rol, conserva el JSON original y normaliza la identidad, la ruta importada y las pistas presentes en los payloads observados. Aún no empareja fuentes ni crea trabajos.
+En cada aplicación, configura las notificaciones webhook de importación en la URL de captura descrita al final de esta guía. La API valida el token de rol, conserva el JSON original y normaliza identidad y rutas. Las fuentes se agrupan por identidad; aún no se crean trabajos de sincronización.
 
 Para limitar diferencias de rutas, es recomendable que Radarr/Sonarr y el cliente de descargas compartan un montaje de host consistente. El mapeador actual asume que los *Arr ven las raíces como `/data/biblioteca` y `/data/upgrade`; ajusta `MEDIASYNC_ARR_LIBRARY_ROOT` y `MEDIASYNC_ARR_UPGRADE_ROOT` si usan otros prefijos. MediaSync las traduce a `/media/library` y `/media/upgrade`.
 
@@ -44,7 +44,7 @@ docker compose up -d --build --force-recreate api
 docker compose --profile worker up -d --build --force-recreate worker
 ```
 
-El segundo comando solo es necesario si el perfil `worker` está en uso. El worker seguirá sin procesar trabajos en esta etapa.
+El segundo comando solo es necesario si el perfil `worker` está en uso. El worker de esta fase solo procesa solicitudes manuales de prevalidación en modo de lectura; no reclama trabajos de sincronización ni ejecuta RedSync o multiplexado.
 
 ## Pendiente antes de automatizar
 
@@ -81,3 +81,18 @@ Cada JSON se guarda en SQLite con aplicación, rol, hora, tipo de evento y hash.
 La API normaliza eventos de importación Radarr/Sonarr en `arr_media_sources`: usa TMDb/IMDb para películas y TVDB de serie más temporada/episodio para episodios. Usa `movieFile.path`/`episodeFile.path` y traduce `MEDIASYNC_ARR_LIBRARY_ROOT` a `/media/library` o `MEDIASYNC_ARR_UPGRADE_ROOT` a `/media/upgrade`. Ignora `sourcePath`, que apunta a descargas. Los eventos originales se conservan. La normalización no abre rutas, no crea trabajos ni procesa medios. Consulta los registros normalizados en `GET /api/integrations/sources` y el estado de emparejamiento en `GET /api/integrations/pairs`. Un par queda como awaiting_validation: el endpoint informa de ambas fuentes, pero no crea trabajos ni procesa medios.
 
 El rol library corresponde a las instancias configuradas para administrar únicamente archivos con audio castellano. Esa regla prevalece sobre etiquetas de idioma erróneas o ausentes en Radarr/MediaInfo; por eso el campo library_spanish_audio puede indicar assumed_by_library_role. La inspección posterior aún debe identificar la pista concreta para revisión.
+
+
+## Prevalidación de una pareja
+
+Desde la sección Parejas detectadas de la web puedes solicitar una inspección de solo lectura para las parejas que muestran ambos roles. También está disponible la API:
+
+- POST /api/integrations/pairs/{media_key}/validate crea una solicitud en cola. Si ya hay otra en cola o inspeccionándose para esa identidad, devuelve la existente.
+- GET /api/integrations/validations lista informes.
+- GET /api/integrations/validations/{id} devuelve el informe completo.
+
+Ejemplo para una película: POST /api/integrations/pairs/movie:tmdb:8584/validate. Usa el host y puerto publicados de MediaSync al llamar desde fuera de la red Docker.
+
+El worker valida que los paths mapeados pertenezcan a los montajes de medios permitidos, que el archivo exista y sea legible, y obtiene streams y metadatos con FFprobe y MediaInfo. Conserva la calidad asignada por Radarr/Sonarr y también busca una etiqueta de resolución en el nombre del archivo; contrasta ambas señales con las dimensiones reales. La clasificación contempla encodes panorámicos recortados; si la etiqueta y las dimensiones discrepan, deja una razón de revisión en el informe en vez de decidir automáticamente.
+
+Toda inspección termina en awaiting_review, incluso cuando ambas fuentes se pueden leer y la calidad HD coincide. El rol library garantiza por configuración que la fuente tiene castellano aunque el tag esté ausente o sea erróneo; los índices, codecs y tags de las pistas se muestran para revisión. El worker no crea trabajos generales, no escribe en los medios, no invoca RedSync y no multiplexa. Si MEDIASYNC_WORKER_ENABLED=false, las solicitudes permanecen en cola.

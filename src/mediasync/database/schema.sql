@@ -45,3 +45,18 @@ CREATE TABLE IF NOT EXISTS arr_media_sources (
 );
 CREATE INDEX IF NOT EXISTS arr_media_sources_identity
   ON arr_media_sources(media_key, source_role, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS pair_validations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  media_key TEXT NOT NULL,
+  state TEXT NOT NULL,
+  source_snapshot_json TEXT NOT NULL,
+  result_json TEXT NOT NULL DEFAULT '{}',
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pair_validations_state_created
+  ON pair_validations(state, created_at);
+CREATE INDEX IF NOT EXISTS pair_validations_media_created
+  ON pair_validations(media_key, created_at DESC);
