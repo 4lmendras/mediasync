@@ -135,13 +135,18 @@ class RedSyncEngine:
             logger.error("[ERROR] Selected audio extraction failed: validation_id=%s exit_code=%s stderr=%s.", validation_id, extracted.returncode, (extracted.stderr or "")[-2000:])
             raise RuntimeError("FFmpeg could not extract the selected library audio track")
         probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_streams", "-of", "json", str(output_path)],
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_streams", "-show_format", "-of", "json", str(output_path)],
             check=False, capture_output=True, text=True, timeout=120, shell=False,
         )
         try:
-            output_streams = json.loads(probe.stdout).get("streams", []) if probe.returncode == 0 else []
+            probe_data = json.loads(probe.stdout) if probe.returncode == 0 else {}
+            output_streams = probe_data.get("streams", [])
+            audio_duration = float((probe_data.get("format") or {}).get("duration") or output_streams[0].get("duration"))
         except json.JSONDecodeError:
             output_streams = []
+            audio_duration = None
+        except (TypeError, ValueError, IndexError):
+            audio_duration = None
         current_source = self._checked_source_path(validation_id, "library", snapshot, preflight)
         if current_source != source_path_text or len(output_streams) != 1 or output_streams[0].get("codec_name") != stream.get("codec"):
             logger.error("[ERROR] Extracted audio codec/source changed or did not match selected source track: validation_id=%s.", validation_id)
@@ -156,6 +161,7 @@ class RedSyncEngine:
             "language_tag": "spa",
             "stream_copy": True,
             "reencoded": False,
+            "duration_seconds": audio_duration,
         }
 
     def analyze(self, validation_id, snapshot, preflight):

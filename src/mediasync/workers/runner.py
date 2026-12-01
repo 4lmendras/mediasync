@@ -5,7 +5,7 @@ import time
 
 from mediasync.database.repository import SQLiteJobRepository
 from mediasync.engines.redsync_engine import RedSyncEngine
-from mediasync.services.media_preflight import inspect_pair
+from mediasync.services.media_preflight import assess_audio_timing, inspect_pair
 from mediasync.services.media_processing import replace_library_after_approval, run_approved_mux
 
 logging.basicConfig(level=os.getenv("MEDIASYNC_LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -50,6 +50,24 @@ def main():
                     selection = result.get("audio_track_selection") or {}
                     if selection.get("status") == "selected":
                         result["redsync_analysis"] = redsync.analyze(validation_id, validation["source_snapshot"], result)
+                        timing = assess_audio_timing(result, result["redsync_analysis"])
+                        result["redsync_analysis"]["timing_assessment"] = timing
+                        if timing["requires_manual_review"]:
+                            result["review_reasons"].append("audio_timing_mismatch_unresolved")
+                            logging.warning(
+                                "[WARNING] Audio timing needs manual review: validation_id=%s class=%s library_fps=%s upgrade_fps=%s nominal_factor=%s redsync_scale=%s.",
+                                validation_id, timing["classification"], timing["library_video_fps"],
+                                timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
+                                timing["redsync_audio_scale"],
+                            )
+                        logging.info(
+                            "[INFO] Audio timing assessment: validation_id=%s classification=%s library_fps=%s upgrade_fps=%s nominal_factor=%s duration_factor=%s RedSync_scale=%s drift_ppm=%s fps_stretch=%s manual_review=%s.",
+                            validation_id, timing["classification"], timing["library_video_fps"],
+                            timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
+                            timing["duration_ratio_upgrade_to_audio"], timing["redsync_audio_scale"],
+                            timing["redsync_audio_drift_ppm"], timing["redsync_fps_stretch"],
+                            timing["requires_manual_review"],
+                        )
                         if result["redsync_analysis"]["status"] != "ok":
                             logging.error("[ERROR] RedSync dry-run failed for validation id=%s exit_code=%s.", validation_id, result["redsync_analysis"].get("exit_code"))
                             result["review_reasons"].append("redsync_dry_run_failed")
@@ -64,6 +82,23 @@ def main():
             elif action == "plan":
                 result = validation["result"]
                 analysis = redsync.analyze(validation_id, validation["source_snapshot"], result)
+                timing = assess_audio_timing(result, analysis)
+                analysis["timing_assessment"] = timing
+                if timing["requires_manual_review"]:
+                    logging.warning(
+                        "[WARNING] Audio timing needs manual review after track selection: validation_id=%s class=%s library_fps=%s upgrade_fps=%s nominal_factor=%s redsync_scale=%s.",
+                        validation_id, timing["classification"], timing["library_video_fps"],
+                        timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
+                        timing["redsync_audio_scale"],
+                    )
+                logging.info(
+                    "[INFO] Audio timing assessment after track selection: validation_id=%s classification=%s library_fps=%s upgrade_fps=%s nominal_factor=%s duration_factor=%s RedSync_scale=%s drift_ppm=%s fps_stretch=%s manual_review=%s.",
+                    validation_id, timing["classification"], timing["library_video_fps"],
+                    timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
+                    timing["duration_ratio_upgrade_to_audio"], timing["redsync_audio_scale"],
+                    timing["redsync_audio_drift_ppm"], timing["redsync_fps_stretch"],
+                    timing["requires_manual_review"],
+                )
                 repo.complete_pair_plan(validation_id, analysis)
                 logging.info("[INFO] RedSync dry-run completed after audio selection: validation id=%s status=%s.", validation_id, analysis.get("status"))
             elif action == "mux":

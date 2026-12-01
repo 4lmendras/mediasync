@@ -405,9 +405,22 @@ class SQLiteJobRepository:
             if decision == "approve_sync" and (report.get("audio_track_selection") or {}).get("status") != "selected":
                 conn.rollback()
                 raise ValueError("cannot approve muxing until a library audio track has been selected")
+            timing = (report.get("redsync_analysis") or {}).get("timing_assessment")
+            if decision == "approve_sync" and not timing:
+                conn.rollback()
+                raise ValueError("cannot approve muxing until a fresh audio timing assessment is available")
+            if decision == "approve_sync" and timing.get("requires_manual_review"):
+                conn.rollback()
+                raise ValueError("cannot approve muxing while an audio timing mismatch is unresolved")
             if decision == "approve_replace" and not (report.get("staged_sync") or {}).get("preservation_check", {}).get("passed"):
                 conn.rollback()
                 raise ValueError("cannot approve replacement without passing staged-output preservation checks")
+            if decision == "approve_replace" and not (report.get("redsync_analysis") or {}).get("timing_assessment"):
+                conn.rollback()
+                raise ValueError("cannot approve replacement without a recorded audio timing assessment")
+            if decision == "approve_replace" and (report.get("redsync_analysis") or {}).get("timing_assessment", {}).get("requires_manual_review"):
+                conn.rollback()
+                raise ValueError("cannot approve replacement while an audio timing mismatch remains unresolved")
             if decision == "approve_replace" and report.get("upgrade_quality_assessment") != "meets_minimum_height":
                 conn.rollback()
                 raise ValueError("cannot approve replacement when the upgrade does not meet the configured quality threshold")
@@ -491,8 +504,14 @@ class SQLiteJobRepository:
                 raise ValueError("validation state transition conflict")
             result = json.loads(row["result_json"])
             result["redsync_analysis"] = analysis
+            reasons = result.setdefault("review_reasons", [])
+            timing_reason = "audio_timing_mismatch_unresolved"
+            if (analysis.get("timing_assessment") or {}).get("requires_manual_review"):
+                if timing_reason not in reasons:
+                    reasons.append(timing_reason)
+            else:
+                reasons[:] = [reason for reason in reasons if reason != timing_reason]
             if analysis.get("status") != "ok":
-                reasons = result.setdefault("review_reasons", [])
                 if "redsync_dry_run_failed" not in reasons:
                     reasons.append("redsync_dry_run_failed")
             conn.execute(

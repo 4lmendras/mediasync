@@ -11,6 +11,10 @@ MediaSync integra la CLI fijada de RedSync `v0.2.2`. La referencia es el [README
 
 La extracción temporal se escribe bajo `var/output/mediasync/pair-validation-<id>/inputs/`; no toca los montajes de origen. El dry-run no crea un MKV final, aunque sí prepara esa pista temporal de trabajo.
 
+## Diagnóstico temporal de audio
+
+FFprobe registra los fps y las duraciones de ambas fuentes. MediaSync mide también la duración exacta de la pista castellana extraída y la compara con la duración del upgrade y con scale, drift_ppm, fps_conversion y fps_stretch del resultado de RedSync. Si detecta fps distintos sin conocer la duración del audio, o una duración de audio incompatible, y el plan no compensa la diferencia, el portal marca la pareja para revisión y bloquea tanto el mux como el reemplazo. El factor nominal se muestra solo como referencia; MediaSync no lo aplica automáticamente porque la duración por sí sola no demuestra que dos ediciones compartan la misma línea temporal.
+
 ## Política de audio y AC3
 
 El camino actual es **stream-copy**: no hay recodificación automática. Si la pista elegida es AC3, el MKA temporal y el candidato deben conservar el codec AC3; la verificación falla si no aparece la pista seleccionada con su codec. RedSync mantiene las pistas originales de upgrade por `--keep`.
@@ -20,7 +24,7 @@ Si en el futuro hiciera falta recodificar, se deberá añadir la pista recodific
 ## Resultados y seguridad
 
 - Las llamadas usan `subprocess` con argumentos separados (`shell=False`), captura de salida y timeout.
-- Los logs registran la fase y el código de salida; el comando detallado solo aparece en `DEBUG`.
+- Los logs registran la fase, el código de salida y el resumen temporal; el comando detallado solo aparece en `DEBUG`.
 - No se ejecuta mux sin un dry-run exitoso y una aprobación web.
 - La sustitución de biblioteca requiere otra aprobación y sigue desactivada por defecto.
 - No se han ejecutado archivos multimedia reales como parte de esta actualización.

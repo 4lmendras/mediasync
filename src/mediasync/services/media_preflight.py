@@ -93,6 +93,7 @@ def _stream_summary(stream):
     for key in (
         "width", "height", "display_aspect_ratio", "sample_aspect_ratio",
         "channels", "channel_layout", "sample_rate", "pix_fmt",
+        "r_frame_rate", "avg_frame_rate", "start_time", "duration",
     ):
         if stream.get(key) is not None:
             summary[key] = stream[key]
@@ -266,6 +267,99 @@ def _spanish_audio_track_selection(library_report):
         "selection_note": "Audio tags are evidence only; the library instance is configured to contain Spanish audio.",
         "candidates": candidates,
         "eligible_stream_indices": [track.get("stream_index") for track in eligible],
+    }
+
+
+def _rate(value):
+    """Parse an FFprobe frame-rate fraction, returning None when unavailable."""
+    try:
+        numerator, denominator = str(value).split("/", 1)
+        denominator = float(denominator)
+        return float(numerator) / denominator if denominator else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def assess_audio_timing(preflight, analysis):
+    """Flag frame-rate conversions RedSync's proposed audio timeline did not apply."""
+    sources = preflight.get("sources") or {}
+    library = sources.get("library") or {}
+    upgrade = sources.get("upgrade") or {}
+    library_video = next((s for s in library.get("streams", []) if s.get("type") == "video" and not s.get("attached_pic")), {})
+    upgrade_video = next((s for s in upgrade.get("streams", []) if s.get("type") == "video" and not s.get("attached_pic")), {})
+    library_fps = _rate(library_video.get("avg_frame_rate") or library_video.get("r_frame_rate"))
+    upgrade_fps = _rate(upgrade_video.get("avg_frame_rate") or upgrade_video.get("r_frame_rate"))
+
+    def duration(report):
+        try:
+            value = float((report.get("format") or {}).get("duration"))
+            return value if value > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    upgrade_duration = duration(upgrade)
+    extraction = analysis.get("audio_extraction") or {}
+    audio_duration = extraction.get("duration_seconds")
+    try:
+        audio_duration = float(audio_duration) if audio_duration is not None else None
+    except (TypeError, ValueError):
+        audio_duration = None
+    plan = (analysis.get("json_result") or {}).get("sources") or []
+    audio_plan = next((s for s in plan if "audio" in (s.get("roles") or [])), {})
+    scale = audio_plan.get("scale")
+    fps_stretch = bool(audio_plan.get("fps_stretch"))
+
+    nominal_factor = library_fps / upgrade_fps if library_fps and upgrade_fps else None
+    duration_factor = upgrade_duration / audio_duration if audio_duration and upgrade_duration else None
+    fps_mismatch = nominal_factor is not None and abs(nominal_factor - 1.0) > 0.002
+    # RedSync may report the applied stretch either as a scale or as its explicit
+    # fps_stretch marker. A successful process exit alone is not evidence of it.
+    expected_scale = duration_factor if duration_factor is not None else nominal_factor
+    try:
+        scale_applied = abs(float(scale) - expected_scale) <= 0.002 if scale is not None and expected_scale is not None else False
+    except (TypeError, ValueError):
+        scale_applied = False
+    duration_mismatch = duration_factor is not None and abs(duration_factor - 1.0) > 0.002
+    compensated = fps_stretch or scale_applied
+    # Video FPS differences are contextual evidence. The extracted audio's
+    # duration is the stronger signal when available; flag FPS alone only when
+    # that track duration could not be measured.
+    unresolved_timing_mismatch = duration_mismatch or (fps_mismatch and audio_duration is None)
+    requires_review = bool(unresolved_timing_mismatch and not compensated)
+
+    if requires_review and fps_mismatch:
+        classification = "frame_rate_conversion_unresolved"
+    elif requires_review:
+        classification = "audio_duration_mismatch_unresolved"
+    elif fps_mismatch and compensated:
+        classification = "frame_rate_conversion_compensated"
+    elif fps_mismatch:
+        classification = "fps_diff_audio_duration_matches"
+    elif duration_mismatch and compensated:
+        classification = "audio_duration_adjustment_compensated"
+    elif duration_mismatch:
+        classification = "audio_duration_mismatch"
+    elif library_fps and upgrade_fps:
+        classification = "same_frame_rate"
+    else:
+        classification = "insufficient_frame_rate_data"
+
+    return {
+        "classification": classification,
+        "library_video_fps": library_fps,
+        "upgrade_video_fps": upgrade_fps,
+        "nominal_target_timestamp_factor": nominal_factor,
+        "audio_duration_seconds": audio_duration,
+        "upgrade_duration_seconds": upgrade_duration,
+        "duration_ratio_upgrade_to_audio": duration_factor,
+        "redsync_audio_scale": scale,
+        "redsync_audio_delay_ms": audio_plan.get("delay_ms"),
+        "redsync_audio_score": audio_plan.get("score"),
+        "redsync_audio_drift_ppm": audio_plan.get("drift_ppm"),
+        "redsync_fps_conversion": audio_plan.get("fps_conversion"),
+        "redsync_fps_stretch": fps_stretch,
+        "requires_manual_review": requires_review,
+        "review_reason": "RedSync did not apply the required audio timeline conversion" if requires_review else None,
     }
 
 

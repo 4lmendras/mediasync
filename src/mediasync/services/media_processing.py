@@ -172,6 +172,13 @@ def run_approved_mux(validation_id, snapshot, preflight, engine: RedSyncEngine |
     if (preflight.get("redsync_analysis") or {}).get("status") != "ok":
         logger.error("[ERROR] Refusing synchronization without a successful RedSync dry-run: validation_id=%s.", validation_id)
         raise ValueError("a successful RedSync dry-run is required before muxing")
+    timing = (preflight.get("redsync_analysis") or {}).get("timing_assessment") or {}
+    if not timing:
+        logger.error("[ERROR] Refusing synchronization without a recorded audio timing assessment: validation_id=%s.", validation_id)
+        raise ValueError("a fresh audio timing assessment is required before muxing")
+    if timing.get("requires_manual_review"):
+        logger.error("[ERROR] Refusing synchronization with unresolved audio timing mismatch: validation_id=%s timing=%s.", validation_id, timing)
+        raise ValueError("audio timing mismatch requires manual review before muxing")
     logger.info("[INFO] Starting approved synchronization: validation_id=%s.", validation_id)
     mux_info = engine.create_staged_output(validation_id, snapshot, preflight)
     return verify_staged_sync(validation_id, snapshot, preflight, mux_info)
