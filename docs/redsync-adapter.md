@@ -1,16 +1,26 @@
-# Implementación futura del adaptador RedSync
+# Adaptador RedSync
 
-No se han implementado comandos ni flags de RedSync en `engines/redsync_engine.py`. La imagen opcional del worker compila desde el tag upstream `v0.2.2`, cuya [página de release](https://github.com/720pixel/RedSync/releases/tag/v0.2.2) es la referencia de versión y cuya [documentación versionada](https://github.com/720pixel/RedSync/blob/v0.2.2/README.md) documenta la CLI. El README upstream prescribe descargar el binario y consultar su ayuda y `doctor`; el Dockerfile construye desde fuente con el método oficial `make build` y conserva `LICENSE` y `NOTICE`.
+MediaSync integra la CLI fijada de RedSync `v0.2.2`. La referencia es el [README oficial de esa versión](https://github.com/720pixel/RedSync/blob/v0.2.2/README.md). El contenedor debe mantener esa versión coherente con la ayuda observada del binario; no se deben añadir opciones por intuición.
 
-El binario queda instalado en el worker, pero no se invoca desde MediaSync. Antes de implementar el adaptador, construir la imagen y cotejar la CLI que contiene con la documentación del tag fijado. Esto evita asumir que la versión empaquetada coincide sin haber inspeccionado el artefacto resultante.
+## Flujo implementado
 
-Antes de implementar:
+1. FFprobe enumera las pistas del archivo de biblioteca y propone la pista castellana por tag `spa`/`es` o título. Si hay una sola coincidencia, se elige; si hay varias, se prefiere AC3 único y luego una única pista predeterminada. Si sigue habiendo duda, la interfaz pide selección manual. La regla de la instancia `library` garantiza que al menos una pista es castellana, aunque el tag pueda faltar o ser erróneo.
+2. FFmpeg extrae únicamente la pista elegida a un archivo temporal MKA con `-c:a copy`; no modifica ni recodifica la fuente. La extracción comprueba firma del archivo, índice y codec. Etiqueta el flujo temporal como `spa`, según la política de la instancia.
+3. RedSync recibe `--video` desde upgrade, `--audio` desde el MKA temporal y `--subs` desde el archivo de biblioteca, junto con `--keep`. Primero ejecuta `--dry-run --json`; solo una aprobación explícita permite crear el candidato MKV.
+4. FFprobe valida formato, dimensiones, pistas, capítulos y codec de la pista castellana. Se comprueba que la orden usada toma subtítulos de biblioteca y que conserva las pistas del video de upgrade.
 
-1. Construir la imagen worker con el tag fijado. Después consultar desde ese contenedor la ayuda (`-h`) y `doctor`, como indica la documentación versionada; por ejemplo, con `docker compose --profile worker run --rm worker /usr/local/bin/RedSync -h` y el equivalente terminado en `doctor`.
-2. Fijar release/hash y documentar compatibilidad con el README y CHANGELOG de ese tag; comprobar el esquema JSON/eventos que esa release produce.
-3. Verificar en un entorno de prueba controlado qué opciones permiten seleccionar audio y subtítulos del mismo secundario, escribir resultados en un directorio temporal y no multiplexar.
-4. Añadir un `subprocess` con lista de argumentos, timeout, entorno controlado, cancelación y captura separada stdout/stderr. No usar `shell=True`.
-5. Parsear resultados versionados y convertir confianza, verificación y muestras insuficientes en `awaiting_review` con evidencia accesible.
-6. Validar con muestras sintéticas/no importantes antes de apuntar a biblioteca real. La primera fase del producto no debe ejecutar RedSync automáticamente.
+La extracción temporal se escribe bajo `var/output/mediasync/pair-validation-<id>/inputs/`; no toca los montajes de origen. El dry-run no crea un MKV final, aunque sí prepara esa pista temporal de trabajo.
 
-La imagen no se ha construido en este workspace; por tanto, aún falta verificar el binario resultante dentro del contenedor antes de implementar el adaptador.
+## Política de audio y AC3
+
+El camino actual es **stream-copy**: no hay recodificación automática. Si la pista elegida es AC3, el MKA temporal y el candidato deben conservar el codec AC3; la verificación falla si no aparece la pista seleccionada con su codec. RedSync mantiene las pistas originales de upgrade por `--keep`.
+
+Si en el futuro hiciera falta recodificar, se deberá añadir la pista recodificada como una alternativa separada y mantener intacta la pista AC3 original. Nunca se reemplazará silenciosamente. Ese camino no se habilita hasta tener selección explícita de codec, nombre/tags diferenciados y verificaciones propias.
+
+## Resultados y seguridad
+
+- Las llamadas usan `subprocess` con argumentos separados (`shell=False`), captura de salida y timeout.
+- Los logs registran la fase y el código de salida; el comando detallado solo aparece en `DEBUG`.
+- No se ejecuta mux sin un dry-run exitoso y una aprobación web.
+- La sustitución de biblioteca requiere otra aprobación y sigue desactivada por defecto.
+- No se han ejecutado archivos multimedia reales como parte de esta actualización.

@@ -47,15 +47,25 @@ def main():
                 upgrade_has_video = any(stream.get("type") == "video" for stream in upgrade.get("streams", []))
                 logging.debug("[DEBUG] Validation id=%s source availability: library=%s upgrade=%s library_audio=%s upgrade_video=%s.", validation_id, library.get("available"), upgrade.get("available"), library_has_audio, upgrade_has_video)
                 if library.get("available") and upgrade.get("available") and library_has_audio and upgrade_has_video:
-                    result["redsync_analysis"] = redsync.analyze(validation_id, validation["source_snapshot"])
-                    if result["redsync_analysis"]["status"] != "ok":
-                        logging.error("[ERROR] RedSync dry-run failed for validation id=%s exit_code=%s.", validation_id, result["redsync_analysis"].get("exit_code"))
-                        result["review_reasons"].append("redsync_dry_run_failed")
+                    selection = result.get("audio_track_selection") or {}
+                    if selection.get("status") == "selected":
+                        result["redsync_analysis"] = redsync.analyze(validation_id, validation["source_snapshot"], result)
+                        if result["redsync_analysis"]["status"] != "ok":
+                            logging.error("[ERROR] RedSync dry-run failed for validation id=%s exit_code=%s.", validation_id, result["redsync_analysis"].get("exit_code"))
+                            result["review_reasons"].append("redsync_dry_run_failed")
+                    else:
+                        result["redsync_analysis"] = {"status": "needs_audio_track_selection", "dry_run": True}
+                        logging.info("[INFO] Validation id=%s waits for manual Spanish audio selection; candidates=%s.", validation_id, len(selection.get("eligible_stream_indices", [])))
                 else:
                     result["redsync_analysis"] = {"status": "skipped", "reason": "sources or required streams are unavailable"}
                     result["review_reasons"].append("redsync_analysis_skipped")
                 repo.complete_pair_validation(validation_id, result)
                 logging.info("[INFO] Prevalidation id=%s finished; awaiting manual review. quality=%s redsync=%s.", validation_id, result.get("upgrade_quality_assessment"), (result.get("redsync_analysis") or {}).get("status"))
+            elif action == "plan":
+                result = validation["result"]
+                analysis = redsync.analyze(validation_id, validation["source_snapshot"], result)
+                repo.complete_pair_plan(validation_id, analysis)
+                logging.info("[INFO] RedSync dry-run completed after audio selection: validation id=%s status=%s.", validation_id, analysis.get("status"))
             elif action == "mux":
                 staged = run_approved_mux(validation_id, validation["source_snapshot"], validation["result"], redsync)
                 repo.complete_staged_pair_sync(validation_id, staged)

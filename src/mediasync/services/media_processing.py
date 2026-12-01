@@ -30,7 +30,10 @@ def _probe(path):
 
 
 def _stream_counts(streams):
-    return Counter((stream.get("codec_type"), stream.get("codec_name")) for stream in streams)
+    return Counter(
+        (stream.get("codec_type", stream.get("type")), stream.get("codec_name", stream.get("codec")))
+        for stream in streams
+    )
 
 
 def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
@@ -42,9 +45,39 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
     streams = probe.get("streams") or []
     library_streams = preflight["sources"]["library"].get("streams") or []
     upgrade_streams = preflight["sources"]["upgrade"].get("streams") or []
+    selection = preflight.get("audio_track_selection") or {}
+    selected_index = selection.get("selected_stream_index")
+    selected_audio = next((stream for stream in library_streams if stream.get("type") == "audio" and stream.get("index") == selected_index), None)
+    if selection.get("status") != "selected" or selected_audio is None:
+        raise RuntimeError("the selected Spanish library audio stream is missing from the preflight report")
+    library_subtitles = [stream for stream in library_streams if stream.get("type") == "subtitle"]
     expected = _stream_counts(upgrade_streams)
-    selected_library = [s for s in library_streams if s.get("type") in {"audio", "subtitle"}]
-    expected.update(_stream_counts(selected_library))
+    expected.update(_stream_counts([selected_audio, *library_subtitles]))
+    command = mux_info.get("command") or []
+    def option_value(option):
+        try:
+            return command[command.index(option) + 1]
+        except (ValueError, IndexError):
+            return None
+    library_path = (snapshot.get("library") or {}).get("media_path")
+    audio_extraction = mux_info.get("audio_extraction") or {}
+    audio_path = Path(audio_extraction.get("output_path") or "").resolve(strict=True)
+    audio_input_root = (OUTPUT_ROOT / f"pair-validation-{int(validation_id)}" / "inputs").resolve(strict=True)
+    audio_path_is_staged = os.path.commonpath((str(audio_input_root), str(audio_path))) == str(audio_input_root)
+    expected_audio_source = str(Path(library_path).resolve(strict=True))
+    audio_source_confirmed = (
+        option_value("--audio") == str(audio_path)
+        and audio_path_is_staged
+        and audio_extraction.get("source_path") == expected_audio_source
+        and audio_extraction.get("source_stream_index") == int(selected_index)
+        and audio_extraction.get("source_codec") == selected_audio.get("codec")
+        and audio_extraction.get("stream_copy") is True
+        and audio_extraction.get("reencoded") is False
+    )
+    resolved_library_path = str(Path(library_path).resolve(strict=True))
+    subtitle_source_confirmed = option_value("--subs") == resolved_library_path and mux_info.get("subtitle_source_path") == resolved_library_path
+    if not audio_source_confirmed or not subtitle_source_confirmed or "--keep" not in command:
+        raise RuntimeError("RedSync inputs do not match the selected library audio/subtitle sources and keep policy")
     actual = _stream_counts(streams)
     missing = []
     for key, count in expected.items():
@@ -63,7 +96,31 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
     format_name = (probe.get("format") or {}).get("format_name", "")
     is_matroska = "matroska" in format_name.lower()
     size_bytes = output.stat().st_size
-    passed = bool(size_bytes > 0 and is_matroska and target_dimensions_match and not missing and chapter_count >= expected_chapters)
+    output_audio_codec_count = sum(count for (kind, codec), count in actual.items() if kind == "audio" and codec == selected_audio.get("codec"))
+    upgrade_same_codec_audio_count = sum(1 for stream in upgrade_streams if stream.get("type") == "audio" and stream.get("codec") == selected_audio.get("codec"))
+    def is_spanish_language(value):
+        language = str(value or "").lower().replace("_", "-")
+        return language in {"spa", "es", "spanish", "castellano", "español", "espanol"} or language.startswith("es-")
+    output_selected_spanish_count = sum(
+        1 for stream in streams
+        if stream.get("codec_type") == "audio"
+        and stream.get("codec_name") == selected_audio.get("codec")
+        and is_spanish_language((stream.get("tags") or {}).get("language"))
+    )
+    upgrade_same_codec_spanish_count = sum(
+        1 for stream in upgrade_streams
+        if stream.get("type") == "audio" and stream.get("codec") == selected_audio.get("codec")
+        and is_spanish_language(stream.get("language_tag"))
+    )
+    selected_audio_codec_preserved = (
+        output_audio_codec_count >= upgrade_same_codec_audio_count + 1
+        and output_selected_spanish_count >= upgrade_same_codec_spanish_count + 1
+    )
+    expected_library_subtitles = len(library_subtitles)
+    upgrade_subtitle_count = sum(1 for stream in upgrade_streams if stream.get("type") == "subtitle")
+    output_subtitle_count = sum(count for (kind, _codec), count in actual.items() if kind == "subtitle")
+    library_subtitles_added = output_subtitle_count >= upgrade_subtitle_count + expected_library_subtitles
+    passed = bool(size_bytes > 0 and is_matroska and target_dimensions_match and not missing and chapter_count >= expected_chapters and selected_audio_codec_preserved and library_subtitles_added and audio_source_confirmed and subtitle_source_confirmed)
     summary = {
         "passed": passed,
         "output_size_bytes": size_bytes,
@@ -73,12 +130,20 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         "video_dimensions_match_upgrade": target_dimensions_match,
         "upgrade_chapters_expected": expected_chapters,
         "output_chapters": chapter_count,
-        "all_upgrade_tracks_and_selected_library_audio_subtitles_present": not missing,
+        "all_upgrade_tracks_selected_library_audio_and_library_subtitles_present": not missing and selected_audio_codec_preserved and library_subtitles_added,
+        "selected_library_audio_stream_index": selected_index,
+        "selected_library_audio_codec": selected_audio.get("codec"),
+        "selected_library_audio_codec_preserved": selected_audio_codec_preserved,
+        "selected_library_audio_spanish_tag_present": output_selected_spanish_count >= upgrade_same_codec_spanish_count + 1,
+        "audio_source_confirmed_from_library_stream_copy": audio_source_confirmed,
+        "subtitle_source_confirmed_as_library_file": subtitle_source_confirmed,
+        "library_subtitle_streams_expected": expected_library_subtitles,
+        "library_subtitle_streams_added": library_subtitles_added,
     }
     if not passed:
         logger.error("[ERROR] Staged candidate failed preservation checks: validation_id=%s details=%s.", validation_id, json.dumps(summary, ensure_ascii=False))
         raise RuntimeError(f"staged output failed preservation checks: {json.dumps(summary, ensure_ascii=False)}")
-    logger.info("[INFO] Staged candidate passed preservation checks: validation_id=%s size_bytes=%s stream_count=%s chapters=%s.", validation_id, size_bytes, len(streams), chapter_count)
+    logger.info("[INFO] Staged candidate passed preservation checks: validation_id=%s size_bytes=%s stream_count=%s chapters=%s selected_audio=%s subtitles_from_library=%s.", validation_id, size_bytes, len(streams), chapter_count, selected_index, len(library_subtitles))
     logger.debug("[DEBUG] Staged candidate track summary: validation_id=%s tracks=%s.", validation_id, [(stream.get("codec_type"), stream.get("codec_name"), (stream.get("tags") or {}).get("language")) for stream in streams])
     digest = _sha256(output)
     return {
@@ -103,7 +168,7 @@ def run_approved_mux(validation_id, snapshot, preflight, engine: RedSyncEngine |
         logger.error("[ERROR] Refusing synchronization without a successful RedSync dry-run: validation_id=%s.", validation_id)
         raise ValueError("a successful RedSync dry-run is required before muxing")
     logger.info("[INFO] Starting approved synchronization: validation_id=%s.", validation_id)
-    mux_info = engine.create_staged_output(validation_id, snapshot)
+    mux_info = engine.create_staged_output(validation_id, snapshot, preflight)
     return verify_staged_sync(validation_id, snapshot, preflight, mux_info)
 
 

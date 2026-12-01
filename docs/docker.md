@@ -9,7 +9,7 @@
 
 Debian Slim es una base más ligera que la imagen Ubuntu inicial, con glibc para mantener compatibilidad amplia con binarios Linux. Alpine puede reducir más el sistema base, pero usa musl; la documentación actual de RedSync no especifica compatibilidad musl, así que no lo elegimos antes de verificar el binario instalado. El tamaño final del worker estará dominado en gran parte por las herramientas multimedia.
 
-La versión de RedSync puede cambiarse con `REDSYNC_VERSION` en `.env`, que por defecto apunta a `v0.2.2`. La build instala el binario en el worker; no implementa todavía llamadas desde MediaSync. Antes de escribir el adaptador, contrasta la ayuda y el resultado de `doctor` del binario dentro del contenedor con la documentación del tag fijado.
+La versión de RedSync puede cambiarse con `REDSYNC_VERSION` en `.env`, que por defecto apunta a `v0.2.2`. La build instala el binario y el adaptador usa la CLI fijada para dry-run y mux aprobado. Comprueba la ayuda y `doctor` del binario dentro del contenedor al actualizar RedSync.
 
 ## Preparar y arrancar
 
@@ -63,18 +63,18 @@ Los bind mounts `./var/data`, `./var/work`, `./var/output` y `./var/logs` sobrev
 
 Compose monta `/mnt/storage/biblioteca` en `/media/library` y `/mnt/storage/upgrade` en `/media/upgrade`, ambos de solo lectura, para API y worker. Si los directorios del host son distintos, configura `MEDIASYNC_LIBRARY_HOST` y `MEDIASYNC_UPGRADE_HOST` en `.env`. Compose no creará por accidente esos directorios si faltan: créalos primero en el servidor. No se monta `/mnt/storage/descargas`; MediaSync debe recibir archivos ya importados y estables desde Radarr/Sonarr, no archivos incompletos del cliente de descarga.
 
-Las instancias *Arr representan roles, no bibliotecas por idioma: la instancia existente administra /mnt/storage/biblioteca; una instancia de calidad alta descarga/importa a /mnt/storage/upgrade. Ambas deben usar una identidad común (ID de película para Radarr; serie, temporada y episodio para Sonarr). MediaSync conserva los payloads, normaliza rutas e identidades, empareja fuentes y permite solicitar la prevalidación de solo lectura. Los trabajos de sincronización aún no se crean.
+Las instancias *Arr representan roles, no bibliotecas por idioma: la instancia existente administra /mnt/storage/biblioteca; una instancia de calidad alta descarga/importa a /mnt/storage/upgrade. Ambas deben usar una identidad común (ID de película para Radarr; serie, temporada y episodio para Sonarr). MediaSync conserva los payloads, normaliza rutas e identidades, empareja fuentes y permite solicitar una inspección. El worker crea una extracción temporal stream-copy de la pista castellana seleccionada; solo tras aprobación ejecuta el mux a staging.
 
 El mapeador de eventos usa por defecto las raíces `/data/biblioteca` y `/data/upgrade` tal como aparecen en los payloads reales recibidos. Configura `MEDIASYNC_ARR_LIBRARY_ROOT` y `MEDIASYNC_ARR_UPGRADE_ROOT` si tus *Arr usan otros prefijos; se traducen a `/media/library` y `/media/upgrade`. No cambies las rutas de contenedores en producción sin revisar los Remote Path Mappings y el cliente de descargas.
 
 El reemplazo está desactivado por defecto. Para habilitarlo, define `MEDIASYNC_REPLACE_ENABLED=true` y `MEDIASYNC_LIBRARY_READ_ONLY=false`, y recrea el worker. Configura además `MEDIASYNC_WORKER_UID`/`MEDIASYNC_WORKER_GID` con el UID/GID dueño de los archivos de biblioteca; el proceso exige esa coincidencia para conservar propiedad y grupo. Asegura permisos de escritura al worker y espacio libre para una copia temporal del candidato. El staging puede estar en otro filesystem: la copia temporal y los renombres se hacen junto al archivo destino para que el cambio sea atómico. Cada reemplazo aprobado crea un respaldo oculto junto al original y usa renombre atómico, con comprobación del hash del candidato y de que el original no cambió. El rescan de Radarr/Sonarr aún queda pendiente.
 
-El formulario manual actual guarda rutas como texto y no las abre. La prevalidación se solicita desde la web o la API y comprueba rutas dentro de los montajes de solo lectura. El worker consume la cola específica de validación; nunca procesa descargas crudas. RedSync opera desde el adaptador con flags de la versión fijada.
+La prevalidación se solicita desde la web o la API y comprueba las rutas dentro de los montajes de origen de solo lectura. El worker escribe solo temporales y candidatos bajo `var/output`; nunca abre descargas crudas ni modifica las fuentes. RedSync opera desde el adaptador con opciones documentadas de la versión fijada. El audio sigue en stream-copy, así que AC3 no se recodifica.
 
 ## Seguridad y límites actuales
 
 - El proceso del contenedor corre como usuario no root `mediasync` (UID/GID 10001).
 - Los contenedores tienen filesystem de solo lectura salvo los volúmenes persistentes y `/tmp` temporal.
 - La interfaz y API general no tienen autenticación; la pantalla `/settings` exige `MEDIASYNC_SETTINGS_PASSWORD`. Mantén el servicio en una LAN de confianza.
-- `MEDIASYNC_WORKER_ENABLED` activa la cola. El worker inspecciona, solicita un plan de RedSync sin escribir y espera aprobación. Tras `approve_sync`, crea un MKV en staging y verifica dimensiones, formato y presencia de pistas. Tras `approve_replace`, puede sustituir el archivo de biblioteca y guardar un respaldo.
+- `MEDIASYNC_WORKER_ENABLED` activa la cola. El worker inspecciona, extrae la pista castellana seleccionada sin recodificar y solicita un plan RedSync sin crear el MKV final. Tras `approve_sync`, crea un MKV en staging y verifica dimensiones, formato y presencia de pistas. Tras `approve_replace`, puede sustituir el archivo de biblioteca y guardar un respaldo.
 - HTMX está referenciado desde CDN en la plantilla inicial. Los formularios siguen siendo HTML normal si el navegador no puede cargar esa biblioteca; se puede incluir HTMX local antes de desplegar en un entorno sin salida a Internet.

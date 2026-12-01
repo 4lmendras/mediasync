@@ -108,7 +108,7 @@ def _overview_data():
     validations = repo.list_pair_validations(10)
     for validation in validations:
         validation["events"] = repo.list_pair_validation_events(validation["id"])
-    pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review", "sync_approved", "muxing", "ready_for_approval", "replace_approved", "replacing"} for v in repo.list_pair_validations(500))
+    pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review", "plan_queued", "planning", "sync_approved", "muxing", "ready_for_approval", "replace_approved", "replacing"} for v in repo.list_pair_validations(500))
     episode_count = sum(len(show["episodes"]) for show in series)
     paired_episode_count = sum(ep["pair_available"] for show in series for ep in show["episodes"])
     return {
@@ -131,6 +131,10 @@ class BatchItem(BaseModel):
 class PairValidationDecision(BaseModel):
     decision: str
     note: str = ""
+
+
+class PairAudioTrackSelection(BaseModel):
+    stream_index: int
 
 
 @app.get("/health")
@@ -194,6 +198,30 @@ def request_pair_validation(media_key: str):
 @app.get("/api/integrations/validations")
 def list_pair_validations(limit: int = 100):
     return repo.list_pair_validations(limit)
+
+
+@app.post("/api/integrations/validations/{validation_id}/reinspect")
+def reinspect_pair_validation_api(validation_id: int):
+    try:
+        result = repo.requeue_pair_validation_inspection(validation_id)
+        logger.info("[INFO] Queued validation for fresh track inspection: validation_id=%s.", validation_id)
+        return result
+    except ValueError as exc:
+        logger.error("[ERROR] Could not queue validation reinspect: validation_id=%s reason=%s.", validation_id, exc)
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/integrations/validations/{validation_id}/audio-track")
+def select_pair_audio_track_api(validation_id: int, request: PairAudioTrackSelection):
+    if not repo.get_pair_validation(validation_id):
+        raise HTTPException(404, "validation not found")
+    try:
+        result = repo.select_pair_validation_audio_track(validation_id, request.stream_index)
+        logger.info("[INFO] Library audio track selected: validation_id=%s stream_index=%s; RedSync plan queued.", validation_id, request.stream_index)
+        return result
+    except ValueError as exc:
+        logger.error("[ERROR] Audio track selection rejected: validation_id=%s stream_index=%s reason=%s.", validation_id, request.stream_index, exc)
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/integrations/validations/{validation_id}")
@@ -336,6 +364,30 @@ def validate_pair_from_web(media_key: str):
         logger.error("[ERROR] Web prevalidation request failed for media_key=%s: %s", media_key, exc)
         raise HTTPException(409, str(exc)) from exc
     return RedirectResponse("/?notice=validation_queued", status_code=303)
+
+
+@app.post("/validations/{validation_id}/reinspect")
+def reinspect_pair_validation_from_web(validation_id: int):
+    try:
+        repo.requeue_pair_validation_inspection(validation_id)
+        logger.info("[INFO] Web queued fresh track inspection: validation_id=%s.", validation_id)
+    except ValueError as exc:
+        logger.error("[ERROR] Web could not queue fresh inspection: validation_id=%s reason=%s.", validation_id, exc)
+        raise HTTPException(409, str(exc)) from exc
+    return RedirectResponse("/?notice=validation_queued", status_code=303)
+
+
+@app.post("/validations/{validation_id}/audio-track")
+def select_pair_audio_track_from_web(validation_id: int, stream_index: int = Form(...)):
+    if not repo.get_pair_validation(validation_id):
+        raise HTTPException(404, "validation not found")
+    try:
+        repo.select_pair_validation_audio_track(validation_id, stream_index)
+        logger.info("[INFO] Web selected library audio track: validation_id=%s stream_index=%s.", validation_id, stream_index)
+    except ValueError as exc:
+        logger.error("[ERROR] Web audio track selection rejected: validation_id=%s stream_index=%s reason=%s.", validation_id, stream_index, exc)
+        raise HTTPException(409, str(exc)) from exc
+    return RedirectResponse("/?notice=audio_track_selected", status_code=303)
 
 
 @app.post("/validations/{validation_id}/decision")

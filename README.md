@@ -1,6 +1,6 @@
 # MediaSync — esqueleto inicial
 
-MediaSync consulta los catálogos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece un flujo de validación manual. Inspecciona archivos con FFprobe/MediaInfo, solicita un plan RedSync sin escritura, permite iniciar la sincronización con una aprobación explícita para generar un mux en staging y presenta sus verificaciones antes de una segunda aprobación para sustituir el archivo de biblioteca con respaldo. La sustitución está desactivada por defecto.
+MediaSync consulta los catálogos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece un flujo de validación manual. Inspecciona archivos con FFprobe/MediaInfo, identifica o pide elegir la pista castellana de biblioteca, la extrae sin recodificar y solicita un plan RedSync. Permite iniciar la sincronización con una aprobación explícita para generar un mux en staging y presenta sus verificaciones antes de una segunda aprobación para sustituir el archivo de biblioteca con respaldo. La sustitución está desactivada por defecto.
 
 ## Arquitectura
 
@@ -13,7 +13,7 @@ MediaSync consulta los catálogos de Radarr y Sonarr, captura webhooks, empareja
 - `web`: resumen general y submenús Radarr/Sonarr; series desplegables por episodio y opciones de conexiones.
 - Fuentes: `/mnt/storage/biblioteca` (versión actual con castellano) y `/mnt/storage/upgrade` (importación HD temporal), montadas como `/media/library` y `/media/upgrade` dentro de los contenedores.
 
-Los casos que requieren revisión quedan en `awaiting_review`. Se necesitan dos decisiones web: aprobar el mux a staging y, tras revisar la salida, aprobar el reemplazo. Se conservan las pistas del video de upgrade y las pistas castellanas seleccionadas de la biblioteca. La sustitución guarda un respaldo al lado del original; no hay recodificación silenciosa de AC3.
+Los casos que requieren revisión quedan en `awaiting_review`. Se necesitan dos decisiones web: aprobar el mux a staging y, tras revisar la salida, aprobar el reemplazo. Se conservan todas las pistas del video de upgrade, la pista de audio seleccionada de biblioteca y los subtítulos de esa misma fuente. El audio se extrae por stream-copy; AC3 mantiene su codec. Si alguna futura operación requiere recodificación, deberá añadir otra pista sin sustituir el original.
 
 ## Estructura
 

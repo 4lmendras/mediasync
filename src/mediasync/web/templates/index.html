@@ -7,7 +7,7 @@
 <body>
   <header><h1>MediaSync</h1><p>Resumen de bibliotecas y validaciones</p><nav><a class="active" href="/">Resumen</a><a href="/radarr">Radarr</a><a href="/sonarr">Sonarr</a><a href="/settings">Opciones</a></nav></header>
   <main>
-    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Solicitud aceptada. La inspección está en cola.{% elif notice == "catalog_sync_finished" %}Consulta finalizada. Revisa el estado de las instancias.{% elif notice == "decision_saved" %}Decisión guardada; el worker continuará el flujo correspondiente.{% else %}{{ notice }}{% endif %}</p>{% endif %}
+    {% if notice %}<p class="notice success">{% if notice == "validation_queued" %}Inspección añadida a la cola.{% elif notice == "catalog_sync_finished" %}Consulta finalizada. Revisa el estado de las instancias.{% elif notice == "decision_saved" %}Decisión guardada; el worker continuará el flujo correspondiente.{% elif notice == "audio_track_selected" %}Pista seleccionada; se está calculando el plan de sincronización.{% else %}{{ notice }}{% endif %}</p>{% endif %}
     <section class="summary-grid">
       <article class="summary-card"><span>Películas</span><strong>{{ summary.movies }}</strong><a href="/radarr">Abrir biblioteca Radarr →</a></article>
       <article class="summary-card"><span>Series</span><strong>{{ summary.series }}</strong><small>{{ summary.episodes }} episodios cargados</small><a href="/sonarr">Abrir biblioteca Sonarr →</a></article>
@@ -30,16 +30,32 @@
     </section>
 
     <section class="panel">
-      <div class="section-heading"><div><h2>Validaciones recientes</h2><p>Primero se inspeccionan y se calcula un plan sin escribir; cada escritura necesita aprobación en esta página.</p></div></div>
+      <div class="section-heading"><div><h2>Validaciones recientes</h2><p>Primero se inspeccionan las fuentes y se calcula un plan sin modificarlas; cada mux necesita aprobación en esta página.</p></div></div>
       {% for validation in validations %}<details class="validation">
         <summary>#{{ validation.id }} · {{ validation.media_key }} · {{ validation.state }} · {{ validation.updated_at }}</summary>
         {% if validation.error %}<p class="error">{{ validation.error }}</p>{% endif %}
         {% if validation.result %}<p>Calidad de upgrade: <strong>{{ validation.result.upgrade_quality_assessment }}</strong> · Altura objetivo: {{ validation.result.minimum_upgrade_height }} px</p>
           {% if validation.result.review_reasons %}<ul>{% for reason in validation.result.review_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+          {% set audio_selection = validation.result.audio_track_selection or {} %}
+          {% if audio_selection.candidates %}
+            {% if audio_selection.status == "selected" %}
+              {% set selected_track = (audio_selection.candidates|selectattr("stream_index", "equalto", audio_selection.selected_stream_index)|list|first) %}
+              <p>Audio de biblioteca seleccionado: pista #{{ audio_selection.selected_stream_index }} · {{ selected_track.codec or "codec desconocido" }} · {{ selected_track.language_tag or "idioma sin etiqueta" }}{% if selected_track.channels %} · {{ selected_track.channels }} canales{% endif %} · {% if audio_selection.selection_method == "language_tag_or_title" %}idioma/título castellano{% elif audio_selection.selection_method == "spanish_ac3_priority" %}prioridad AC3 entre pistas castellanas{% elif audio_selection.selection_method == "single_default_spanish_track" %}única pista castellana predeterminada{% elif audio_selection.selection_method == "single_track_assumed_by_library_role" %}única pista del archivo de biblioteca{% elif audio_selection.selection_method == "manual" %}selección manual{% else %}{{ audio_selection.selection_method }}{% endif %}. Se extrae mediante copia de flujo, sin recodificar.</p>
+            {% else %}<p class="error">Hay varias pistas posibles y no se puede distinguir la castellana automáticamente. Selecciona la pista indicada por el perfil/archivo de biblioteca para continuar.</p>{% endif %}
+            {% if validation.state == "awaiting_review" and (audio_selection.status == "requires_selection" or audio_selection.eligible_stream_indices|length > 1 or (validation.result.redsync_analysis or {}).get("status") == "error") %}
+              <form class="audio-selection-form" method="post" action="/validations/{{ validation.id }}/audio-track" onsubmit="return confirm('¿Usar esta pista de biblioteca como audio castellano? Se volverá a calcular el plan RedSync.');">
+                <label>Pista castellana de biblioteca<select name="stream_index" required>{% for candidate in audio_selection.candidates if candidate.stream_index in audio_selection.eligible_stream_indices %}<option value="{{ candidate.stream_index }}" {% if candidate.stream_index == audio_selection.selected_stream_index %}selected{% endif %}>#{{ candidate.stream_index }} · {{ candidate.codec or "codec desconocido" }} · {{ candidate.language_tag or "sin etiqueta" }}{% if candidate.title %} · {{ candidate.title }}{% endif %}{% if candidate.channels %} · {{ candidate.channels }} canales{% endif %}{% if candidate.default %} · predeterminada{% endif %}{% if candidate.spanish_detected %} · etiqueta/título castellano{% else %} · idioma sin confirmar{% endif %}</option>{% endfor %}</select></label>
+                <button type="submit">Seleccionar pista y analizar sincronización</button>
+              </form>
+            {% endif %}
+          {% elif validation.state == "awaiting_review" and not audio_selection.candidates %}
+            <div class="notice"><p>Esta validación no contiene el informe de selección de audio. Reinspecciónala para elegir la pista castellana.</p><form method="post" action="/validations/{{ validation.id }}/reinspect"><button type="submit">Reinspeccionar fuentes y pistas</button></form></div>
+          {% endif %}
+          <p>Subtítulos: se tomarán {{ validation.result.subtitle_streams_expected_from_library or 0 }} pista(s) de <code>library</code>. El audio castellano se incorpora desde la misma fuente; las pistas originales de upgrade se mantienen.</p>
           <div class="source-grid">{% for role, report in validation.result.sources.items() %}<div class="source"><h4>{{ role }}</h4><p>{% if report.available %}legible{% else %}no disponible{% endif %}{% if report.video_dimensions %} · {{ report.video_dimensions.width }}×{{ report.video_dimensions.height }}{% endif %}</p>
             {% if report.streams %}<ul>{% for stream in report.streams %}<li>{{ stream.type }} #{{ stream.index }} · {{ stream.codec }} · {{ stream.language_tag or "sin idioma" }}{% if stream.title %} · {{ stream.title }}{% endif %}</li>{% endfor %}</ul>{% endif %}
           </div>{% endfor %}</div>
-          {% if validation.result.redsync_analysis %}<div class="source"><h4>Plan RedSync sin escritura: {{ validation.result.redsync_analysis.status }}</h4>
+          {% if validation.result.redsync_analysis %}<div class="source"><h4>Plan RedSync sin modificar fuentes: {{ validation.result.redsync_analysis.status }}</h4>
             {% if validation.result.redsync_analysis.command %}<details><summary>Comando y salida estructurada</summary><pre>{{ validation.result.redsync_analysis.command|tojson(indent=2) }}</pre>{% if validation.result.redsync_analysis.json_result %}<pre>{{ validation.result.redsync_analysis.json_result|tojson(indent=2) }}</pre>{% endif %}{% if validation.result.redsync_analysis.stderr %}<pre>{{ validation.result.redsync_analysis.stderr }}</pre>{% endif %}</details>{% endif %}
             {% if validation.result.redsync_analysis.error %}<p class="error">{{ validation.result.redsync_analysis.error }}</p>{% endif %}
           </div>{% endif %}
@@ -48,7 +64,7 @@
           <div class="sync-start-panel">
             <h4>¿Iniciar la sincronización?</h4>
             <p>Al aprobar, MediaSync ejecutará el plan revisado y creará un archivo candidato en staging. El original de la biblioteca no se modifica en este paso.</p>
-            {% if validation.result.redsync_analysis and validation.result.redsync_analysis.status == "ok" %}
+            {% if audio_selection.status == "selected" and validation.result.redsync_analysis and validation.result.redsync_analysis.status == "ok" %}
               <form class="decision-actions" method="post" action="/validations/{{ validation.id }}/decision" onsubmit="return confirm('¿Iniciar ahora la sincronización de esta pareja? Se generará un candidato en staging; la biblioteca no se reemplazará.');">
                 <input type="hidden" name="decision" value="approve_sync">
                 <button type="submit">Iniciar sincronización</button>
@@ -56,6 +72,7 @@
             {% else %}<p class="error">No se puede iniciar: falta un plan RedSync válido. Revisa las fuentes y el informe.</p>{% endif %}
             <form class="decision-actions" method="post" action="/validations/{{ validation.id }}/decision" onsubmit="return confirm('¿Rechazar esta validación?');"><input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Rechazar validación</button></form>
           </div>
+        {% elif validation.state in ["plan_queued", "planning"] %}<p class="notice">Pista seleccionada; RedSync está preparando el plan de sincronización.</p>
         {% elif validation.state in ["sync_approved", "muxing"] %}<p class="notice">Sincronización iniciada. Se está creando y verificando un archivo candidato en staging; el original permanece intacto.</p>
         {% elif validation.state == "ready_for_approval" %}
           <div class="notice"><p>Resultado temporal verificado: <code>{{ validation.result.staged_sync.output_path }}</code></p><p>Comprobación de pistas preservadas: {{ "correcta" if validation.result.staged_sync.preservation_check.passed else "fallida" }} · tamaño {{ validation.result.staged_sync.output_size_bytes }} bytes.</p></div>

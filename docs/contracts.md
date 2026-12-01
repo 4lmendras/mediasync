@@ -10,7 +10,7 @@
 - `GET /sonarr` → catálogo de series con episodios agrupados por temporada y estado por instancia.
 - `GET /settings` → opciones de instancias y umbral de calidad, protegido por HTTP Basic con `MEDIASYNC_SETTINGS_PASSWORD`.
 - `POST /settings/connections`, `/settings/general` y `/settings/catalog-sync` → guardar URL/API key cifrada, cambiar altura mínima y sincronizar manualmente el catálogo. Las consultas externas solo usan `GET`.
-- `POST /api/integrations/pairs/{media_key}/validate` → encola una prevalidación manual de solo lectura.
+- `POST /api/integrations/pairs/{media_key}/validate` → encola una inspección manual. `POST /api/integrations/validations/{id}/audio-track` selecciona una pista castellana cuando el análisis no puede elegirla con certeza; `POST /api/integrations/validations/{id}/reinspect` actualiza validaciones antiguas sin informe de pistas. `POST /api/integrations/validations/{id}/decision` permite aprobar el mux o rechazarlo; el reemplazo es otra decisión.
 - `GET /api/integrations/validations` y `GET /api/integrations/validations/{id}` → estado e informe para revisión.
 - `POST /api/jobs?reference_path=…&secondary_path=…` → registra un trabajo (`201`). No abre las rutas.
 - `POST /jobs` → alta desde el formulario.
@@ -20,7 +20,7 @@ El futuro alta por lote debe ser atómica respecto a sus metadatos, devolver `ba
 
 ## Worker
 
-En esta fase el worker solo consume pair_validations tras una solicitud API explícita. Comprueba rutas y ejecuta FFprobe/MediaInfo sobre montajes de solo lectura; guarda el informe en awaiting_review. El umbral mínimo se lee de la configuración persistente. No consume la tabla general jobs, no llama a RedSync y no multiplexa.
+El worker solo consume pair_validations tras solicitud o aprobación explícita. Inspecciona las fuentes, identifica la pista castellana a partir de tags/título o espera selección web, y extrae la elegida a staging con stream-copy. RedSync recibe ese audio temporal, los subtítulos de biblioteca y el video de upgrade; el primer paso es dry-run. Se guardan informes y decisiones en SQLite. El worker no consume la tabla general jobs.
 
 El muxer separa `build_plan` de `execute_approved_plan`: la segunda operación requiere un `approval_id` persistido y `preserve_all_source_tracks=true`. Toda transición debe comprobar el estado esperado y producir conflicto si otra decisión cambió el trabajo.
 

@@ -316,7 +316,7 @@ class SQLiteJobRepository:
             conn.execute("BEGIN IMMEDIATE")
             active = conn.execute(
                 "SELECT id,state FROM pair_validations WHERE media_key=? "
-                "AND state IN ('queued','inspecting','awaiting_review','sync_approved','muxing','ready_for_approval','replace_approved','replacing') ORDER BY id DESC LIMIT 1",
+                "AND state IN ('queued','inspecting','awaiting_review','plan_queued','planning','sync_approved','muxing','ready_for_approval','replace_approved','replacing') ORDER BY id DESC LIMIT 1",
                 (media_key,),
             ).fetchone()
             if active:
@@ -350,13 +350,18 @@ class SQLiteJobRepository:
                 "WHERE state='muxing' AND updated_at<?",
                 (now.isoformat(), cutoff),
             )
+            plan_cur = conn.execute(
+                "UPDATE pair_validations SET state='plan_queued',updated_at=? "
+                "WHERE state='planning' AND updated_at<?",
+                (now.isoformat(), cutoff),
+            )
             replace_cur = conn.execute(
                 "UPDATE pair_validations SET state='replace_approved',updated_at=? "
                 "WHERE state='replacing' AND updated_at<?",
                 (now.isoformat(), cutoff),
             )
             conn.commit()
-        return inspect_cur.rowcount + mux_cur.rowcount + replace_cur.rowcount
+        return inspect_cur.rowcount + mux_cur.rowcount + plan_cur.rowcount + replace_cur.rowcount
 
     def record_pair_validation_event(self, validation_id, stage, message, details=None):
         with self._connect() as conn:
@@ -397,6 +402,9 @@ class SQLiteJobRepository:
             if decision == "approve_sync" and (report.get("redsync_analysis") or {}).get("status") != "ok":
                 conn.rollback()
                 raise ValueError("cannot approve muxing without a successful RedSync dry-run")
+            if decision == "approve_sync" and (report.get("audio_track_selection") or {}).get("status") != "selected":
+                conn.rollback()
+                raise ValueError("cannot approve muxing until a library audio track has been selected")
             if decision == "approve_replace" and not (report.get("staged_sync") or {}).get("preservation_check", {}).get("passed"):
                 conn.rollback()
                 raise ValueError("cannot approve replacement without passing staged-output preservation checks")
@@ -415,19 +423,103 @@ class SQLiteJobRepository:
             conn.commit()
         return self.get_pair_validation(validation_id)
 
+    def requeue_pair_validation_inspection(self, validation_id):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT state,result_json FROM pair_validations WHERE id=?", (validation_id,)).fetchone()
+            if not row or row["state"] != "awaiting_review":
+                conn.rollback()
+                raise ValueError("only a validation awaiting review can be reinspected")
+            result = json.loads(row["result_json"])
+            if result.get("audio_track_selection"):
+                conn.rollback()
+                raise ValueError("this validation already has an audio track selection report")
+            conn.execute(
+                "UPDATE pair_validations SET state='queued',result_json='{}',error=NULL,updated_at=? WHERE id=? AND state='awaiting_review'",
+                (now, validation_id),
+            )
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "reinspection_queued", "Queued a fresh inspection to identify library audio tracks.", "{}"),
+            )
+            conn.commit()
+        return self.get_pair_validation(validation_id)
+
+    def select_pair_validation_audio_track(self, validation_id, stream_index, actor="web"):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT state,result_json FROM pair_validations WHERE id=?", (validation_id,)).fetchone()
+            if not row or row["state"] != "awaiting_review":
+                conn.rollback()
+                raise ValueError("audio track can only be selected while awaiting review")
+            result = json.loads(row["result_json"])
+            selection = result.get("audio_track_selection") or {}
+            candidate = next((item for item in selection.get("candidates", []) if item.get("stream_index") == int(stream_index)), None)
+            if not candidate:
+                conn.rollback()
+                raise ValueError("selected stream is not an available library audio candidate")
+            eligible = selection.get("eligible_stream_indices") or []
+            if int(stream_index) not in eligible:
+                conn.rollback()
+                raise ValueError("selected stream is not an eligible Spanish track candidate")
+            selection["selected_stream_index"] = int(stream_index)
+            selection["selection_method"] = "manual"
+            selection["status"] = "selected"
+            selection["selected_track"] = candidate
+            result["audio_track_selection"] = selection
+            result["redsync_analysis"] = {"status": "queued", "dry_run": True}
+            conn.execute(
+                "UPDATE pair_validations SET state='plan_queued',result_json=?,updated_at=? WHERE id=? AND state='awaiting_review'",
+                (json.dumps(result, ensure_ascii=False), now, validation_id),
+            )
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "audio_track_selected", "Selected the library audio track; RedSync dry-run queued.", json.dumps({"stream_index": int(stream_index), "codec": candidate.get("codec"), "language_tag": candidate.get("language_tag"), "actor": actor}, ensure_ascii=False)),
+            )
+            conn.commit()
+        return self.get_pair_validation(validation_id)
+
+    def complete_pair_plan(self, validation_id, analysis):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT result_json FROM pair_validations WHERE id=? AND state='planning'", (validation_id,)).fetchone()
+            if not row:
+                conn.rollback()
+                raise ValueError("validation state transition conflict")
+            result = json.loads(row["result_json"])
+            result["redsync_analysis"] = analysis
+            if analysis.get("status") != "ok":
+                reasons = result.setdefault("review_reasons", [])
+                if "redsync_dry_run_failed" not in reasons:
+                    reasons.append("redsync_dry_run_failed")
+            conn.execute(
+                "UPDATE pair_validations SET state='awaiting_review',result_json=?,updated_at=? WHERE id=? AND state='planning'",
+                (json.dumps(result, ensure_ascii=False), now, validation_id),
+            )
+            conn.execute(
+                "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
+                (validation_id, now, "redsync_analysis", "RedSync dry-run completed for the selected Spanish audio track.", json.dumps({"status": analysis.get("status"), "selected_stream_index": analysis.get("selected_audio_stream_index")}, ensure_ascii=False)),
+            )
+            conn.commit()
+        return self.get_pair_validation(validation_id)
+
     def claim_next_pair_validation(self):
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT id,state FROM pair_validations WHERE state IN ('queued','sync_approved','replace_approved') "
-                "ORDER BY CASE state WHEN 'replace_approved' THEN 0 WHEN 'sync_approved' THEN 1 ELSE 2 END,created_at,id LIMIT 1"
+                "SELECT id,state FROM pair_validations WHERE state IN ('queued','plan_queued','sync_approved','replace_approved') "
+                "ORDER BY CASE state WHEN 'replace_approved' THEN 0 WHEN 'sync_approved' THEN 1 WHEN 'plan_queued' THEN 2 ELSE 3 END,created_at,id LIMIT 1"
             ).fetchone()
             if not row:
                 conn.commit()
                 return None
             action, claimed_state = {
                 "queued": ("inspect", "inspecting"),
+                "plan_queued": ("plan", "planning"),
                 "sync_approved": ("mux", "muxing"),
                 "replace_approved": ("replace", "replacing"),
             }[row["state"]]
@@ -455,9 +547,16 @@ class SQLiteJobRepository:
             )
             if cur.rowcount != 1:
                 raise ValueError("validation state transition conflict")
+            analysis_status = (result.get("redsync_analysis") or {}).get("status", "not_started")
+            if analysis_status == "needs_audio_track_selection":
+                event_message = "Source inspection completed; awaiting audio selection."
+            elif analysis_status == "skipped":
+                event_message = "Source inspection completed; RedSync analysis skipped because a source or required stream is unavailable."
+            else:
+                event_message = "Source inspection and RedSync dry-run completed; awaiting review."
             conn.execute(
                 "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
-                (validation_id, now, "sync_analysis", "Source inspection and RedSync dry-run completed; awaiting review.", json.dumps({"outcome": result.get("outcome")}, ensure_ascii=False)),
+                (validation_id, now, "sync_analysis", event_message, json.dumps({"outcome": result.get("outcome"), "redsync_status": analysis_status}, ensure_ascii=False)),
             )
 
     def complete_staged_pair_sync(self, validation_id, result):
@@ -505,7 +604,7 @@ class SQLiteJobRepository:
         with self._connect() as conn:
             cur = conn.execute(
                 "UPDATE pair_validations SET state='failed',error=?,updated_at=? "
-                "WHERE id=? AND state IN ('inspecting','muxing','replacing')",
+                "WHERE id=? AND state IN ('inspecting','planning','muxing','replacing')",
                 (str(error)[:2000], now, validation_id),
             )
             if cur.rowcount != 1:

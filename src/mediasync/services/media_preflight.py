@@ -221,6 +221,53 @@ def assess_upgrade_quality(upgrade_report, minimum_height=1080):
     return "insufficient_evidence"
 
 
+
+def _spanish_audio_track_selection(library_report):
+    tracks = [stream for stream in library_report.get("streams", []) if stream.get("type") == "audio"]
+    candidates = []
+    for stream in tracks:
+        language = str(stream.get("language_tag") or "").strip().lower().replace("_", "-")
+        title = str(stream.get("title") or "").strip().lower()
+        tokens = {part for part in re.split(r"[^a-záéíóúñ]+", title) if part}
+        spanish = language in {"spa", "es", "spanish", "castellano", "español", "espanol"} or language.startswith("es-") or bool(tokens & {"spanish", "castellano", "español", "espanol"})
+        candidates.append({
+            "stream_index": stream.get("index"),
+            "codec": stream.get("codec"),
+            "language_tag": stream.get("language_tag"),
+            "title": stream.get("title"),
+            "channels": stream.get("channels"),
+            "channel_layout": stream.get("channel_layout"),
+            "default": stream.get("default", False),
+            "spanish_detected": spanish,
+        })
+
+    matched = [track for track in candidates if track["spanish_detected"]]
+    selected = None
+    method = None
+    eligible = matched or candidates
+    if len(matched) == 1:
+        selected, method = matched[0], "language_tag_or_title"
+    elif len(matched) > 1:
+        ac3 = [track for track in matched if str(track.get("codec") or "").lower() == "ac3"]
+        defaults = [track for track in matched if track.get("default")]
+        if len(ac3) == 1:
+            selected, method = ac3[0], "spanish_ac3_priority"
+        elif len(defaults) == 1:
+            selected, method = defaults[0], "single_default_spanish_track"
+    elif len(candidates) == 1:
+        selected, method = candidates[0], "single_track_assumed_by_library_role"
+
+    return {
+        "status": "selected" if selected else ("requires_selection" if candidates else "unavailable"),
+        "selected_stream_index": selected.get("stream_index") if selected else None,
+        "selection_method": method,
+        "library_role_guarantees_spanish": True,
+        "selection_note": "Audio tags are evidence only; the library instance is configured to contain Spanish audio.",
+        "candidates": candidates,
+        "eligible_stream_indices": [track.get("stream_index") for track in eligible],
+    }
+
+
 def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
     logger.info("[INFO] Starting pair preflight: media_key=%s minimum_upgrade_height=%s.", source_snapshot.get("media_key"), minimum_upgrade_height)
     sources = {}
@@ -231,6 +278,7 @@ def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
         }
 
     upgrade_quality = assess_upgrade_quality(sources["upgrade"], minimum_upgrade_height)
+    audio_track_selection = _spanish_audio_track_selection(sources["library"])
     issues = []
     for role, report in sources.items():
         if not report.get("available"):
@@ -241,6 +289,10 @@ def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
             issues.append(f"{role}_has_no_audio_stream")
     if upgrade_quality != "meets_minimum_height":
         issues.append(f"upgrade_quality_{upgrade_quality}")
+    if audio_track_selection["status"] == "requires_selection":
+        issues.append("library_spanish_audio_track_requires_manual_selection")
+    elif audio_track_selection["status"] == "unavailable":
+        issues.append("library_audio_track_unavailable")
 
     logger.info("[INFO] Pair preflight completed: media_key=%s quality=%s review_reasons=%s.", source_snapshot.get("media_key"), upgrade_quality, len(issues))
     logger.debug("[DEBUG] Pair preflight review reasons: media_key=%s reasons=%s.", source_snapshot.get("media_key"), issues)
@@ -251,6 +303,10 @@ def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
         "upgrade_quality_assessment": upgrade_quality,
         "minimum_upgrade_height": minimum_upgrade_height,
         "library_audio_policy": "castellano_guaranteed_by_library_role",
+        "audio_track_selection": audio_track_selection,
+        "subtitle_source_role": "library",
+        "subtitle_streams_expected_from_library": sources["library"].get("subtitle_stream_count", 0),
+        "recode_policy": "stream_copy_only; preserve the selected source codec, including AC3",
         "sources": sources,
         "review_reasons": issues,
     }
