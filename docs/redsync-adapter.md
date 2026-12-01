@@ -7,7 +7,7 @@ MediaSync integra la CLI fijada de RedSync `v0.2.2`. La referencia es el [README
 1. FFprobe enumera las pistas del archivo de biblioteca y propone la pista castellana por tag `spa`/`es` o título. Si hay una sola coincidencia, se elige; si hay varias, se prefiere AC3 único y luego una única pista predeterminada. Si sigue habiendo duda, la interfaz pide selección manual. La regla de la instancia `library` garantiza que al menos una pista es castellana, aunque el tag pueda faltar o ser erróneo.
 2. FFmpeg extrae únicamente la pista elegida a un archivo temporal MKA con `-c:a copy`; no modifica ni recodifica la fuente. La extracción comprueba firma del archivo, índice y codec. Etiqueta el flujo temporal como `spa`, según la política de la instancia.
 3. RedSync recibe `--video` desde upgrade, `--audio` desde el MKA temporal y `--subs` desde el archivo de biblioteca, junto con `--keep`. Primero ejecuta `--dry-run --json`; solo una aprobación explícita permite crear el candidato MKV.
-4. FFprobe valida formato, dimensiones, pistas, capítulos y codec de la pista castellana. Se comprueba que la orden usada toma subtítulos de biblioteca y que conserva las pistas del video de upgrade.
+4. FFprobe valida formato, dimensiones, pistas, capítulos y codec de la pista castellana. Se comprueba que la orden usada toma subtítulos de biblioteca y que conserva las pistas del video de upgrade. Las carátulas Matroska que FFprobe marca como `attached_pic` se clasifican como arte adjunto, no como una pista de video reproducible que RedSync deba copiar.
 
 La extracción temporal se escribe bajo `var/output/mediasync/pair-validation-<id>/inputs/`; no toca los montajes de origen. El dry-run no crea un MKV final, aunque sí prepara esa pista temporal de trabajo.
 

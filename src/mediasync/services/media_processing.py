@@ -44,7 +44,11 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
     probe = _probe(output)
     streams = probe.get("streams") or []
     library_streams = preflight["sources"]["library"].get("streams") or []
-    upgrade_streams = preflight["sources"]["upgrade"].get("streams") or []
+    upgrade_streams_all = preflight["sources"]["upgrade"].get("streams") or []
+    # FFprobe reports Matroska cover art as a one-frame MJPEG video stream;
+    # it is metadata art, not a playable source track expected from --keep.
+    attached_picture_count = sum(1 for stream in upgrade_streams_all if stream.get("type") == "video" and stream.get("attached_pic"))
+    upgrade_streams = [stream for stream in upgrade_streams_all if not (stream.get("type") == "video" and stream.get("attached_pic"))]
     selection = preflight.get("audio_track_selection") or {}
     selected_index = selection.get("selected_stream_index")
     selected_audio = next((stream for stream in library_streams if stream.get("type") == "audio" and stream.get("index") == selected_index), None)
@@ -85,7 +89,7 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
             missing.append({"type": key[0], "codec": key[1], "expected_at_least": count, "found": actual[key]})
 
     source_video = preflight["sources"]["upgrade"].get("video_dimensions") or {}
-    target_video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    target_video = next((s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), {})
     target_dimensions_match = bool(
         source_video.get("width") and source_video.get("height")
         and target_video.get("width") == source_video["width"]
@@ -130,6 +134,7 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         "video_dimensions_match_upgrade": target_dimensions_match,
         "upgrade_chapters_expected": expected_chapters,
         "output_chapters": chapter_count,
+        "upgrade_attached_picture_streams_excluded_from_playable_track_check": attached_picture_count,
         "all_upgrade_tracks_selected_library_audio_and_library_subtitles_present": not missing and selected_audio_codec_preserved and library_subtitles_added,
         "selected_library_audio_stream_index": selected_index,
         "selected_library_audio_codec": selected_audio.get("codec"),

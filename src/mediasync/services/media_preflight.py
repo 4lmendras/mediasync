@@ -88,6 +88,7 @@ def _stream_summary(stream):
         "title": tags.get("title"),
         "default": bool((stream.get("disposition") or {}).get("default", 0)),
         "forced": bool((stream.get("disposition") or {}).get("forced", 0)),
+        "attached_pic": bool((stream.get("disposition") or {}).get("attached_pic", 0)),
     }
     for key in (
         "width", "height", "display_aspect_ratio", "sample_aspect_ratio",
