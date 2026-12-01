@@ -1,6 +1,6 @@
 # MediaSync — esqueleto inicial
 
-MediaSync consulta los catálogos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece un flujo de validación manual. Inspecciona archivos con FFprobe/MediaInfo, solicita un plan RedSync sin escritura, permite aprobar un mux a staging y presenta sus verificaciones antes de una segunda aprobación para sustituir el archivo de biblioteca con respaldo. La sustitución está desactivada por defecto.
+MediaSync consulta los catálogos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece un flujo de validación manual. Inspecciona archivos con FFprobe/MediaInfo, solicita un plan RedSync sin escritura, permite iniciar la sincronización con una aprobación explícita para generar un mux en staging y presenta sus verificaciones antes de una segunda aprobación para sustituir el archivo de biblioteca con respaldo. La sustitución está desactivada por defecto.
 
 ## Arquitectura
 

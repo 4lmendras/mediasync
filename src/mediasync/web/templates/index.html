@@ -13,7 +13,7 @@
       <article class="summary-card"><span>Series</span><strong>{{ summary.series }}</strong><small>{{ summary.episodes }} episodios cargados</small><a href="/sonarr">Abrir biblioteca Sonarr →</a></article>
       <article class="summary-card"><span>Archivos asociados</span><strong>{{ summary.files }}</strong><small>Suma por instancia; un título en dos instancias cuenta dos veces</small></article>
       <article class="summary-card"><span>Parejas con ambas fuentes</span><strong>{{ summary.paired_movies + summary.paired_episodes }}</strong><small>{{ summary.paired_movies }} películas · {{ summary.paired_episodes }} episodios</small></article>
-      <article class="summary-card"><span>Validaciones activas</span><strong>{{ summary.pending_validations }}</strong><small>En cola, inspección o revisión manual</small></article>
+      <article class="summary-card"><span>Validaciones activas</span><strong>{{ summary.pending_validations }}</strong><small>En cola, revisión, sincronización o aprobación de reemplazo</small></article>
     </section>
 
     <section class="panel">
@@ -45,11 +45,18 @@
           </div>{% endif %}
         {% endif %}
         {% if validation.state == "awaiting_review" %}
-          <div class="decision-actions">
-            {% if validation.result.redsync_analysis and validation.result.redsync_analysis.status == "ok" %}<form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="approve_sync"><button type="submit">Aprobar mux a staging</button></form>{% endif %}
-            <form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Rechazar</button></form>
+          <div class="sync-start-panel">
+            <h4>¿Iniciar la sincronización?</h4>
+            <p>Al aprobar, MediaSync ejecutará el plan revisado y creará un archivo candidato en staging. El original de la biblioteca no se modifica en este paso.</p>
+            {% if validation.result.redsync_analysis and validation.result.redsync_analysis.status == "ok" %}
+              <form class="decision-actions" method="post" action="/validations/{{ validation.id }}/decision" onsubmit="return confirm('¿Iniciar ahora la sincronización de esta pareja? Se generará un candidato en staging; la biblioteca no se reemplazará.');">
+                <input type="hidden" name="decision" value="approve_sync">
+                <button type="submit">Iniciar sincronización</button>
+              </form>
+            {% else %}<p class="error">No se puede iniciar: falta un plan RedSync válido. Revisa las fuentes y el informe.</p>{% endif %}
+            <form class="decision-actions" method="post" action="/validations/{{ validation.id }}/decision" onsubmit="return confirm('¿Rechazar esta validación?');"><input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Rechazar validación</button></form>
           </div>
-        {% elif validation.state in ["sync_approved", "muxing"] %}<p class="notice">Mux aprobado; se está creando y verificando un archivo nuevo en staging. El original permanece intacto.</p>
+        {% elif validation.state in ["sync_approved", "muxing"] %}<p class="notice">Sincronización iniciada. Se está creando y verificando un archivo candidato en staging; el original permanece intacto.</p>
         {% elif validation.state == "ready_for_approval" %}
           <div class="notice"><p>Resultado temporal verificado: <code>{{ validation.result.staged_sync.output_path }}</code></p><p>Comprobación de pistas preservadas: {{ "correcta" if validation.result.staged_sync.preservation_check.passed else "fallida" }} · tamaño {{ validation.result.staged_sync.output_size_bytes }} bytes.</p></div>
           {% if replace_enabled %}<form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="approve_replace"><button type="submit">Aprobar sustitución y conservar respaldo</button></form>{% else %}<p class="muted">La sustitución está desactivada. Habilita <code>MEDIASYNC_REPLACE_ENABLED=true</code> y el montaje de biblioteca en escritura para activar esta decisión.</p>{% endif %}

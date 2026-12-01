@@ -100,7 +100,7 @@ def _overview_data():
     validations = repo.list_pair_validations(10)
     for validation in validations:
         validation["events"] = repo.list_pair_validation_events(validation["id"])
-    pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review"} for v in repo.list_pair_validations(500))
+    pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review", "sync_approved", "muxing", "ready_for_approval", "replace_approved", "replacing"} for v in repo.list_pair_validations(500))
     episode_count = sum(len(show["episodes"]) for show in series)
     paired_episode_count = sum(ep["pair_available"] for show in series for ep in show["episodes"])
     return {
