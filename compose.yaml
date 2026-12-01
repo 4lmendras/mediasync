@@ -64,6 +64,7 @@ services:
     image: mediasync-worker:local
     container_name: mediasync-worker
     command: ["-m", "mediasync.workers.runner"]
+    user: "${MEDIASYNC_WORKER_UID:-10001}:${MEDIASYNC_WORKER_GID:-10001}"
     environment:
       MEDIASYNC_DB: /data/mediasync.sqlite3
       # It only acts on manually requested and explicitly approved stages.

@@ -1,19 +1,19 @@
 # MediaSync — esqueleto inicial
 
-MediaSync consulta los catálogos completos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece una prevalidación manual de solo lectura. La web muestra películas y series; los episodios se despliegan dentro de cada serie. Aún no sincroniza pistas ni sustituye archivos.
+MediaSync consulta los catálogos de Radarr y Sonarr, captura webhooks, empareja fuentes y ofrece un flujo de validación manual. Inspecciona archivos con FFprobe/MediaInfo, solicita un plan RedSync sin escritura, permite aprobar un mux a staging y presenta sus verificaciones antes de una segunda aprobación para sustituir el archivo de biblioteca con respaldo. La sustitución está desactivada por defecto.
 
 ## Arquitectura
 
 - `api`: FastAPI para trabajos, estado y decisión manual.
 - `worker`: proceso independiente supervisado por systemd o Docker Compose.
 - `database`: SQLite para estados, lotes, eventos y decisiones.
-- `engines.redsync`: frontera encapsulada; no contiene llamadas ni flags inventados.
-- services: prevalidación multimedia de solo lectura; el validador de sincronía y el multiplexor siguen pendientes.
+- `engines.redsync`: adaptador encapsulado a la CLI documentada de RedSync v0.2.2; primero ejecuta dry-run y solo muxea tras aprobación.
+- services: inspección, mux aprobado en staging, comprobaciones de pistas/resolución y sustitución con respaldo tras aprobación explícita.
 - integrations: consultas GET a las API de Radarr/Sonarr y cifrado local de sus API keys.
 - `web`: resumen general y submenús Radarr/Sonarr; series desplegables por episodio y opciones de conexiones.
 - Fuentes: `/mnt/storage/biblioteca` (versión actual con castellano) y `/mnt/storage/upgrade` (importación HD temporal), montadas como `/media/library` y `/media/upgrade` dentro de los contenedores.
 
-El diseño prevé que los trabajos dudosos transiten a `awaiting_review` y que el worker espere una decisión explícita. El multiplexado requerirá aprobación y conservará las pistas originales. Una recodificación nunca debe reemplazar silenciosamente la pista AC3 de entrada.
+Los casos que requieren revisión quedan en `awaiting_review`. Se necesitan dos decisiones web: aprobar el mux a staging y, tras revisar la salida, aprobar el reemplazo. Se conservan las pistas del video de upgrade y las pistas castellanas seleccionadas de la biblioteca. La sustitución guarda un respaldo al lado del original; no hay recodificación silenciosa de AC3.
 
 ## Estructura
 
@@ -36,7 +36,7 @@ El host de escucha viene ligado a loopback; para acceder desde LAN, cambia `MEDI
 
 Consulta `docs/docker.md`. Compose usa Debian Slim para la API y define el worker multimedia como servicio separado opcional. Ese worker compila e incluye RedSync `v0.2.2`. SQLite, temporales, resultados y logs quedan en `var/` del proyecto. Las fuentes de medios se configuran con `MEDIASYNC_LIBRARY_HOST` y `MEDIASYNC_UPGRADE_HOST` en `.env`; el puerto se publica por defecto solo en loopback.
 
-El worker puede ejecutar prevalidaciones solicitadas manualmente en modo de solo lectura. No reclama trabajos de sincronización ni modifica archivos. RedSync está dentro de la imagen, pero el adaptador de MediaSync no lo invoca.
+El worker procesa solicitudes manuales, hace dry-run de RedSync y espera decisiones. Con `MEDIASYNC_REPLACE_ENABLED=false` no sustituye archivos. Los muxes aprobados crean un candidato bajo `var/output`; el reemplazo requiere una segunda aprobación y habilitar explícitamente el montaje de biblioteca en escritura.
 
 La pantalla **Opciones** permite configurar las cuatro instancias (Radarr/Sonarr, biblioteca/upgrade) y actualizar sus catálogos manualmente. Crea `MEDIASYNC_SETTINGS_PASSWORD` y `MEDIASYNC_CREDENTIALS_KEY` en `.env`. Para generar una clave Fernet con Python estándar:
 
@@ -50,8 +50,8 @@ Conserva esa clave: las API keys quedan cifradas en SQLite y no se pueden descif
 
 Consulta `docs/installation.md`. La configuración activa debe copiarse desde `config/settings.example.yaml` y revisarse en el servidor. La interfaz se enlaza inicialmente a `127.0.0.1`; para acceso LAN, configura una IP de interfaz LAN concreta y una regla de firewall limitada a la subred local. No expongas el servidor directamente a Internet.
 
-La API captura y normaliza importaciones de Radarr/Sonarr y ofrece prevalidaciones manuales de solo lectura; la sincronización de pistas y el multiplexado siguen sin implementar.
+La API captura y normaliza importaciones, consulta catálogos y registra decisiones manuales de validación, mux y reemplazo. Consulta `docs/upgrade-workflow.md` para los pasos y condiciones de habilitación.
 
 ## Dependencias externas
 
-El worker usa FFprobe y MediaInfo para prevalidaciones de solo lectura. RedSync y MKVToolNix están instalados pero todavía no se invocan desde MediaSync; sigue docs/redsync-adapter.md antes de implementar su adaptador.
+El worker usa FFprobe/MediaInfo para inspección, RedSync para dry-run/mux aprobado y FFprobe para revisar la salida. MKVToolNix forma parte de las dependencias de RedSync. La versión fijada y sus opciones están encapsuladas en el adaptador.

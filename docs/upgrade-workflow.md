@@ -8,7 +8,7 @@
 | Upgrade | `/mnt/storage/upgrade` | Copia de mayor calidad importada por la instancia *Arr secundaria | Solo lectura: `/media/upgrade` |
 | Descargas | `/mnt/storage/descargas` | Archivos brutos/incompletos del cliente de descarga | Sin montar en MediaSync |
 
-La carpeta `upgrade` debe estar en el mismo filesystem que `biblioteca` para que la futura sustitución atómica y el respaldo sean posibles sin copiar varios gigabytes entre volúmenes. Puede contener otro audio, pero su video debe ser al menos 1080p. No se debe asumir que los dos nombres de archivo coinciden.
+El candidato de staging puede estar en otro filesystem. Antes de reemplazar, MediaSync copia el resultado a un temporal en el directorio de biblioteca y verifica su hash; por eso hace falta espacio libre para esa copia. El respaldo y los renombres ocurren junto al original, en el filesystem de biblioteca. Puede contener otro audio, pero su video debe ser al menos 1080p. No se debe asumir que los dos nombres de archivo coinciden.
 
 ## Flujo objetivo
 
@@ -83,7 +83,7 @@ La API normaliza eventos de importación Radarr/Sonarr en `arr_media_sources`: u
 El rol library corresponde a las instancias configuradas para administrar únicamente archivos con audio castellano. Esa regla prevalece sobre etiquetas de idioma erróneas o ausentes en Radarr/MediaInfo; por eso el campo library_spanish_audio puede indicar assumed_by_library_role. La inspección posterior aún debe identificar la pista concreta para revisión.
 
 
-## Prevalidación de una pareja
+## Prevalidación, mux y reemplazo
 
 Desde la sección Parejas detectadas de la web puedes solicitar una inspección de solo lectura para las parejas que muestran ambos roles. También está disponible la API:
 
@@ -95,4 +95,13 @@ Ejemplo para una película: POST /api/integrations/pairs/movie:tmdb:8584/validat
 
 El worker valida que los paths mapeados pertenezcan a los montajes de medios permitidos, que el archivo exista y sea legible, y obtiene streams y metadatos con FFprobe y MediaInfo. Conserva la calidad asignada por Radarr/Sonarr y también busca una etiqueta de resolución en el nombre del archivo; contrasta ambas señales con las dimensiones reales. La clasificación contempla encodes panorámicos recortados; si la etiqueta y las dimensiones discrepan, deja una razón de revisión en el informe en vez de decidir automáticamente.
 
-Toda inspección termina en awaiting_review, incluso cuando ambas fuentes se pueden leer y la calidad HD coincide. El rol library garantiza por configuración que la fuente tiene castellano aunque el tag esté ausente o sea erróneo; los índices, codecs y tags de las pistas se muestran para revisión. El worker no crea trabajos generales, no escribe en los medios, no invoca RedSync y no multiplexa. Si MEDIASYNC_WORKER_ENABLED=false, las solicitudes permanecen en cola.
+La inspección muestra streams, idiomas declarados, codecs, dimensiones, capítulos y calidad detectada. El rol library garantiza por configuración que la fuente contiene castellano aunque Radarr/Sonarr no lo etiquete bien; la pista concreta se mantiene visible para revisión. Si ambas fuentes son legibles y cumplen los requisitos, MediaSync ejecuta un dry-run de RedSync y conserva comando, JSON y salida para inspección. Todo par termina en `awaiting_review`; no se muxea automáticamente. Si `MEDIASYNC_WORKER_ENABLED=false`, las solicitudes permanecen en cola.
+
+### Decisiones manuales disponibles
+
+1. En la tarjeta de validación revisa ambas fuentes, las dimensiones detectadas y el plan RedSync. `Aprobar mux a staging` solo aparece cuando el dry-run concluyó correctamente. El worker crea el MKV en `var/output/pair-validation-<id>/output/` y lo vuelve a inspeccionar con FFprobe.
+2. Revisa el resumen de preservación: contenedor Matroska, dimensiones del video de upgrade, pistas originales del upgrade, pistas de audio/subtítulos de biblioteca y capítulos. Si pasa, el estado cambia a `ready_for_approval`.
+3. `Aprobar sustitución y conservar respaldo` es una decisión distinta. Por defecto está bloqueada. Para habilitarla configura `MEDIASYNC_REPLACE_ENABLED=true` y `MEDIASYNC_LIBRARY_READ_ONLY=false`, reconstruye/recrea servicios y verifica los permisos del worker. El worker debe ejecutarse con el mismo UID/GID que poseen los archivos (configurable con `MEDIASYNC_WORKER_UID`/`MEDIASYNC_WORKER_GID`) para preservar propiedad y grupo. Reserva espacio para la copia temporal en la biblioteca.
+4. El reemplazo vuelve a comprobar que el archivo original no cambió desde la inspección, verifica el hash del candidato y guarda un respaldo oculto junto al archivo. El reemplazo usa renombres atómicos; si se interrumpe entre ambos renombres, el worker recupera el candidato verificado o restaura el respaldo al reiniciar.
+
+El reemplazo no se habilita hasta que el operador haya revisado una salida staging. Ningún comando de esta guía procesa medios reales por sí solo. Las descargas de `/mnt/storage/descargas` no se montan en MediaSync. El rescan de catálogo vía API de *Arr y la limpieza controlada de staging/respaldo siguen pendientes.

@@ -131,12 +131,14 @@ def replace_library_after_approval(validation_id, snapshot, result):
     root = MEDIA_ROOTS.get("library")
     source_path = Path(source.get("media_path") or "")
     real_root = root.resolve(strict=True)
-    target = source_path.resolve(strict=True)
-    if os.path.commonpath((str(real_root), str(target))) != str(real_root) or not target.is_file():
-        raise PermissionError("library target is not a regular file under the mounted library root")
+    target = source_path.resolve(strict=False)
+    if os.path.commonpath((str(real_root), str(target))) != str(real_root):
+        raise PermissionError("library target is outside the mounted library root")
+    parent = target.parent.resolve(strict=True)
+    if os.path.commonpath((str(real_root), str(parent))) != str(real_root):
+        raise PermissionError("library target parent resolves outside the mounted library root")
 
     original_report = result.get("sources", {}).get("library", {})
-    current = _source_signature(target)
     expected = {
         "device": original_report.get("stat_device"),
         "inode": original_report.get("stat_inode"),
@@ -144,14 +146,31 @@ def replace_library_after_approval(validation_id, snapshot, result):
         "modified_ns": original_report.get("modified_ns"),
     }
     backup = target.with_name(f".{target.name}.mediasync-backup-{int(validation_id)}")
+    temporary = target.with_name(f".{target.name}.mediasync-tmp-{int(validation_id)}")
+    # Recover the crash window after moving the original to backup but before installing staged output.
+    if not target.exists() and backup.is_file():
+        if temporary.is_file() and _sha256(temporary) == staged["output_sha256"]:
+            os.replace(temporary, target)
+            directory_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            return {"target_path": str(target), "backup_path": str(backup), "output_sha256": staged["output_sha256"], "recovered_after_restart": True}
+        os.replace(backup, target)
+        raise RuntimeError("incomplete replacement was rolled back from its backup; approve replacement again")
+    if not target.is_file():
+        raise PermissionError("library target is not a regular file under the mounted library root")
     if _sha256(target) == staged["output_sha256"] and backup.is_file():
         return {"target_path": str(target), "backup_path": str(backup), "output_sha256": staged["output_sha256"], "recovered_after_restart": True}
     if backup.exists():
         raise FileExistsError(f"backup already exists and target is not the approved output: {backup}")
+    current = _source_signature(target)
     if current != expected:
         raise RuntimeError("library source changed after prevalidation; refusing to replace it")
-
-    temporary = target.with_name(f".{target.name}.mediasync-tmp-{int(validation_id)}")
+    original_stat = target.stat()
+    if original_stat.st_uid != os.geteuid() or original_stat.st_gid != os.getegid():
+        raise PermissionError("worker UID/GID must match the library file owner/group to preserve ownership during replacement")
     if temporary.exists():
         temporary.unlink()
     original_mode = target.stat().st_mode & 0o777

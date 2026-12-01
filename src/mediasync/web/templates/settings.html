@@ -35,6 +35,11 @@
       <p class="muted">El worker compara este umbral con la calidad asignada por Arr, la resolución del nombre y las dimensiones detectadas. Los resultados siguen requiriendo revisión manual.</p>
       <p>La garantía de audio castellano se mantiene asociada al rol de instancia <code>library</code>; no es un parámetro editable desde esta pantalla.</p>
     </section>
+    <section class="panel">
+      <h2>Sustitución de biblioteca</h2>
+      {% if replace_enabled %}<p class="state error">Sustitución habilitada: una aprobación web podrá reemplazar el archivo y guardar el original como respaldo.</p>{% else %}<p>Desactivada por defecto. Habilítala en el servidor solo después de revisar candidatos en staging.</p>{% endif %}
+      <p>Requiere <code>MEDIASYNC_REPLACE_ENABLED=true</code>, montaje escribible del worker y UID del worker igual al propietario de los archivos. El reemplazo vuelve a comprobar el original, verifica el hash y conserva un respaldo junto al archivo.</p>
+    </section>
     <section class="panel"><h2>Seguridad</h2><p>Esta pantalla exige autenticación HTTP Basic mediante <code>MEDIASYNC_SETTINGS_PASSWORD</code>. Las API keys se cifran con <code>MEDIASYNC_CREDENTIALS_KEY</code>. Guarda ambas variables en el archivo <code>.env</code> del servidor y conserva una copia segura de la clave de cifrado: sin ella no se podrán recuperar las API keys guardadas.</p></section>
   </main>
 </body></html>
