@@ -38,6 +38,8 @@ python3 -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_
 
 Conserva la clave de cifrado junto a la copia de seguridad de `var/data`: las API keys configuradas desde la web se guardan cifradas en SQLite. La pantalla está protegida por HTTP Basic. Como el Compose publica HTTP, usa la pantalla solo desde una LAN de confianza o a través de un proxy HTTPS. En **Opciones** puedes guardar las URL y API keys de Radarr/Sonarr de biblioteca y upgrade; **Consultar catálogos ahora** realiza consultas de lectura y persiste un snapshot en SQLite. La API key vacía conserva la clave guardada; marca su casilla para borrarla.
 
+El nivel de registro predeterminado es `INFO`. Para diagnósticos más detallados, configura `MEDIASYNC_LOG_LEVEL=DEBUG` en `.env` y recrea los servicios. Los mensajes llevan el nivel `INFO`, `DEBUG` o `ERROR`; no se registra el contenido completo de los webhooks ni las API keys.
+
 Consultar estado y registros:
 
 ```sh

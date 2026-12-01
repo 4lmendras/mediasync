@@ -1,5 +1,6 @@
 import hmac
 import json
+import logging
 import os
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -16,6 +17,13 @@ from mediasync.core.models import DecisionKind, ReviewDecision
 from mediasync.database.repository import SQLiteJobRepository
 from mediasync.integrations.arr_catalog import sync_instance
 from mediasync.integrations.arr_credentials import decrypt_secret, encrypt_secret
+
+logging.basicConfig(
+    level=os.getenv("MEDIASYNC_LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logging.getLogger().setLevel(os.getenv("MEDIASYNC_LOG_LEVEL", "INFO").upper())
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_URL = os.getenv("MEDIASYNC_DB", "var/data/mediasync.sqlite3")
@@ -134,23 +142,31 @@ def health():
 async def receive_arr_webhook(source_app: str, source_role: str, token: str, request: Request):
     """Accept and persist Arr notification payloads without opening media files."""
     if source_app not in {"radarr", "sonarr"} or source_role not in {"library", "upgrade"}:
+        logger.error("[ERROR] Rejected webhook with unsupported source app/role.")
         raise HTTPException(404, "not found")
     expected = os.getenv(f"MEDIASYNC_WEBHOOK_{source_role.upper()}_TOKEN", "")
     if not expected or not hmac.compare_digest(token, expected):
+        logger.error("[ERROR] Rejected webhook authentication for %s:%s.", source_app, source_role)
         raise HTTPException(404, "not found")
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > 1_048_576:
+        logger.error("[ERROR] Rejected oversized webhook: app=%s role=%s content_length=%s.", source_app, source_role, content_length)
         raise HTTPException(413, "payload too large")
     raw = await request.body()
     if len(raw) > 1_048_576:
+        logger.error("[ERROR] Rejected oversized webhook body: app=%s role=%s bytes=%s.", source_app, source_role, len(raw))
         raise HTTPException(413, "payload too large")
     try:
         payload = json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        logger.error("[ERROR] Rejected malformed webhook JSON: app=%s role=%s.", source_app, source_role)
         raise HTTPException(400, "expected a JSON payload") from exc
     if not isinstance(payload, dict):
+        logger.error("[ERROR] Rejected non-object webhook payload: app=%s role=%s.", source_app, source_role)
         raise HTTPException(422, "expected a JSON object")
     result = repo.record_arr_webhook(source_app, source_role, payload)
+    logger.info("[INFO] Webhook received: app=%s role=%s duplicate=%s.", source_app, source_role, result.get("duplicate", False))
+    logger.debug("[DEBUG] Webhook event persisted: app=%s role=%s event_type=%s.", source_app, source_role, payload.get("eventType", "unknown"))
     return {"status": "accepted", **result}
 
 
@@ -167,8 +183,11 @@ def list_arr_media_pairs():
 @app.post("/api/integrations/pairs/{media_key}/validate", status_code=202)
 def request_pair_validation(media_key: str):
     try:
-        return repo.create_pair_validation(media_key)
+        result = repo.create_pair_validation(media_key)
+        logger.info("[INFO] Prevalidation requested: id=%s state=%s duplicate=%s.", result.get("id"), result.get("state"), result.get("duplicate", False))
+        return result
     except ValueError as exc:
+        logger.error("[ERROR] Could not request prevalidation for media_key=%s: %s", media_key, exc)
         raise HTTPException(409, str(exc)) from exc
 
 
@@ -195,8 +214,11 @@ def decide_pair_validation_api(validation_id: int, request: PairValidationDecisi
     if not repo.get_pair_validation(validation_id):
         raise HTTPException(404, "validation not found")
     try:
-        return repo.decide_pair_validation(validation_id, request.decision, request.note)
+        result = repo.decide_pair_validation(validation_id, request.decision, request.note)
+        logger.info("[INFO] Validation decision recorded: id=%s decision=%s state=%s.", validation_id, request.decision, result.get("state"))
+        return result
     except ValueError as exc:
+        logger.error("[ERROR] Invalid decision for validation id=%s decision=%s: %s", validation_id, request.decision, exc)
         raise HTTPException(409, str(exc)) from exc
 
 
@@ -300,6 +322,7 @@ def sync_arr_catalog(_authorized=Depends(require_settings_access)):
             api_key = decrypt_secret(row["api_key_ciphertext"])
             sync_instance(instance_key, row["base_url"], api_key, repo)
         except Exception as exc:
+            logger.exception("[ERROR] Catalog sync failed for instance=%s.", instance_key)
             repo.record_catalog_sync_error(instance_key, str(exc))
     return RedirectResponse("/?notice=catalog_sync_finished", status_code=303)
 
@@ -307,8 +330,10 @@ def sync_arr_catalog(_authorized=Depends(require_settings_access)):
 @app.post("/pairs/{media_key}/validate")
 def validate_pair_from_web(media_key: str):
     try:
-        repo.create_pair_validation(media_key)
+        result = repo.create_pair_validation(media_key)
+        logger.info("[INFO] Web prevalidation request: id=%s state=%s duplicate=%s.", result.get("id"), result.get("state"), result.get("duplicate", False))
     except ValueError as exc:
+        logger.error("[ERROR] Web prevalidation request failed for media_key=%s: %s", media_key, exc)
         raise HTTPException(409, str(exc)) from exc
     return RedirectResponse("/?notice=validation_queued", status_code=303)
 
@@ -324,8 +349,10 @@ def decide_pair_validation_from_web(
     if not repo.get_pair_validation(validation_id):
         raise HTTPException(404, "validation not found")
     try:
-        repo.decide_pair_validation(validation_id, decision, note)
+        result = repo.decide_pair_validation(validation_id, decision, note)
+        logger.info("[INFO] Web decision recorded: id=%s decision=%s state=%s.", validation_id, decision, result.get("state"))
     except ValueError as exc:
+        logger.error("[ERROR] Web decision rejected: id=%s decision=%s: %s", validation_id, decision, exc)
         raise HTTPException(409, str(exc)) from exc
     return RedirectResponse("/?notice=decision_saved", status_code=303)
 

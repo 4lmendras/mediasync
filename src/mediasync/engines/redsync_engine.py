@@ -4,12 +4,15 @@ The first invocation is always a dry-run. A real remux requires the separately
 recorded approve_sync decision and writes only to an isolated staging folder.
 """
 import json
+import logging
 import os
+import time
 import shutil
 import subprocess
 from pathlib import Path
 
 
+logger = logging.getLogger(__name__)
 OUTPUT_ROOT = Path(os.getenv("MEDIASYNC_OUTPUT_ROOT", "/output/mediasync"))
 
 
@@ -56,7 +59,10 @@ class RedSyncEngine:
 
     def _run(self, command, work_dir):
         if not Path(self.binary).is_file() and shutil.which(self.binary) is None:
+            logger.error("[ERROR] RedSync executable was not found: %s", self.binary)
             raise FileNotFoundError(f"RedSync binary not found: {self.binary}")
+        logger.debug("[DEBUG] Running RedSync command: %r", command)
+        started = time.monotonic()
         result = subprocess.run(
             command,
             cwd=work_dir,
@@ -66,6 +72,10 @@ class RedSyncEngine:
             timeout=self.timeout,
             shell=False,
         )
+        elapsed = time.monotonic() - started
+        logger.info("[INFO] RedSync process finished: exit_code=%s elapsed_seconds=%.1f.", result.returncode, elapsed)
+        if result.returncode:
+            logger.error("[ERROR] RedSync returned exit_code=%s: %s", result.returncode, (result.stderr or result.stdout or "no output")[-2000:])
         parsed = None
         parse_error = None
         try:
@@ -81,14 +91,19 @@ class RedSyncEngine:
         }
 
     def analyze(self, validation_id, snapshot):
+        logger.info("[INFO] Starting RedSync dry-run for validation id=%s.", validation_id)
         command, work_dir, _ = self._command(validation_id, snapshot, dry_run=True)
         result = self._run(command, work_dir)
         result.update({"status": "ok" if result["exit_code"] == 0 and result["json_result"] is not None else "error", "command": command, "dry_run": True})
         if result["status"] == "error" and not result.get("stderr"):
             result["error"] = result.get("json_parse_error") or "RedSync dry-run returned a non-zero exit code"
+        logger.info("[INFO] RedSync dry-run result for validation id=%s: status=%s.", validation_id, result["status"])
+        if result.get("json_parse_error"):
+            logger.error("[ERROR] RedSync JSON output could not be parsed for validation id=%s.", validation_id)
         return result
 
     def create_staged_output(self, validation_id, snapshot):
+        logger.info("[INFO] Starting approved RedSync synchronization for validation id=%s.", validation_id)
         command, work_dir, output_dir = self._command(validation_id, snapshot, dry_run=False)
         result = self._run(command, work_dir)
         if result["exit_code"] != 0:
@@ -99,6 +114,7 @@ class RedSyncEngine:
             if len(candidates) != 1:
                 raise RuntimeError("RedSync reported success but the staging folder does not contain exactly one output MKV")
             output = candidates[0]
+        logger.info("[INFO] RedSync candidate created for validation id=%s: path=%s size_bytes=%s.", validation_id, output, output.stat().st_size)
         return {
             "command": command,
             "redsync": result,

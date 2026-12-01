@@ -1,10 +1,13 @@
 """Read-only Radarr/Sonarr catalog import used by the MediaSync dashboard."""
 import json
+import logging
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from mediasync.integrations.arr import _mapped_path
+
+logger = logging.getLogger(__name__)
 
 
 class ArrApiError(RuntimeError):
@@ -129,7 +132,9 @@ def _series_catalog(base_url, api_key, role, repo):
 
 def sync_instance(instance_key, base_url, api_key, repo):
     app, role = instance_key.split(":", 1)
+    logger.info("[INFO] Starting read-only catalog sync: instance=%s.", instance_key)
     _get_json(base_url, api_key, "system/status")
     items = _movie_catalog(base_url, api_key, role, repo) if app == "radarr" else _series_catalog(base_url, api_key, role, repo)
     repo.save_catalog_items(instance_key, items)
+    logger.info("[INFO] Catalog sync completed: instance=%s items=%s.", instance_key, len(items))
     return len(items)

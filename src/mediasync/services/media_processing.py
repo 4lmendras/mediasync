@@ -1,6 +1,7 @@
 """Approved, staged muxing and gated library replacement operations."""
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ from pathlib import Path
 from mediasync.engines.redsync_engine import OUTPUT_ROOT, RedSyncEngine
 from mediasync.services.media_preflight import MEDIA_ROOTS
 
+logger = logging.getLogger(__name__)
+
 
 def _probe(path):
     result = subprocess.run(
@@ -18,6 +21,7 @@ def _probe(path):
         check=False, capture_output=True, text=True, timeout=180, shell=False,
     )
     if result.returncode:
+        logger.error("[ERROR] FFprobe rejected staged candidate path=%s exit_code=%s.", path, result.returncode)
         raise RuntimeError(f"ffprobe rejected staged output: {(result.stderr or result.stdout)[-2000:]}")
     try:
         return json.loads(result.stdout)
@@ -72,7 +76,10 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         "all_upgrade_tracks_and_selected_library_audio_subtitles_present": not missing,
     }
     if not passed:
+        logger.error("[ERROR] Staged candidate failed preservation checks: validation_id=%s details=%s.", validation_id, json.dumps(summary, ensure_ascii=False))
         raise RuntimeError(f"staged output failed preservation checks: {json.dumps(summary, ensure_ascii=False)}")
+    logger.info("[INFO] Staged candidate passed preservation checks: validation_id=%s size_bytes=%s stream_count=%s chapters=%s.", validation_id, size_bytes, len(streams), chapter_count)
+    logger.debug("[DEBUG] Staged candidate track summary: validation_id=%s tracks=%s.", validation_id, [(stream.get("codec_type"), stream.get("codec_name"), (stream.get("tags") or {}).get("language")) for stream in streams])
     digest = _sha256(output)
     return {
         **mux_info,
@@ -93,7 +100,9 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
 def run_approved_mux(validation_id, snapshot, preflight, engine: RedSyncEngine | None = None):
     engine = engine or RedSyncEngine()
     if (preflight.get("redsync_analysis") or {}).get("status") != "ok":
+        logger.error("[ERROR] Refusing synchronization without a successful RedSync dry-run: validation_id=%s.", validation_id)
         raise ValueError("a successful RedSync dry-run is required before muxing")
+    logger.info("[INFO] Starting approved synchronization: validation_id=%s.", validation_id)
     mux_info = engine.create_staged_output(validation_id, snapshot)
     return verify_staged_sync(validation_id, snapshot, preflight, mux_info)
 
@@ -112,7 +121,9 @@ def _source_signature(path):
 
 
 def replace_library_after_approval(validation_id, snapshot, result):
+    logger.info("[INFO] Starting approved library replacement: validation_id=%s.", validation_id)
     if os.getenv("MEDIASYNC_REPLACE_ENABLED", "false").lower() != "true":
+        logger.error("[ERROR] Replacement is disabled by MEDIASYNC_REPLACE_ENABLED: validation_id=%s.", validation_id)
         raise PermissionError("library replacement is disabled; set MEDIASYNC_REPLACE_ENABLED=true after configuring a writable worker mount")
     staged = result.get("staged_sync") or {}
     check = staged.get("preservation_check") or {}
@@ -167,6 +178,7 @@ def replace_library_after_approval(validation_id, snapshot, result):
         raise FileExistsError(f"backup already exists and target is not the approved output: {backup}")
     current = _source_signature(target)
     if current != expected:
+        logger.error("[ERROR] Library source changed after prevalidation: validation_id=%s target=%s.", validation_id, target)
         raise RuntimeError("library source changed after prevalidation; refusing to replace it")
     original_stat = target.stat()
     if original_stat.st_uid != os.geteuid() or original_stat.st_gid != os.getegid():
@@ -183,6 +195,7 @@ def replace_library_after_approval(validation_id, snapshot, result):
             raise RuntimeError("same-filesystem replacement copy failed verification")
         if _source_signature(target) != expected:
             raise RuntimeError("library source changed while preparing the replacement")
+        logger.debug("[DEBUG] Verified replacement copy is ready: validation_id=%s temporary=%s.", validation_id, temporary)
         os.replace(target, backup)
         try:
             os.replace(temporary, target)
@@ -198,6 +211,7 @@ def replace_library_after_approval(validation_id, snapshot, result):
         if temporary.exists():
             temporary.unlink()
 
+    logger.info("[INFO] Library file replaced and original backed up: validation_id=%s target=%s backup=%s.", validation_id, target, backup)
     return {
         "target_path": str(target), "backup_path": str(backup),
         "output_sha256": staged["output_sha256"], "recovered_after_restart": False,

@@ -8,7 +8,8 @@ from mediasync.engines.redsync_engine import RedSyncEngine
 from mediasync.services.media_preflight import inspect_pair
 from mediasync.services.media_processing import replace_library_after_approval, run_approved_mux
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(level=os.getenv("MEDIASYNC_LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logging.getLogger().setLevel(os.getenv("MEDIASYNC_LOG_LEVEL", "INFO").upper())
 
 
 def main():
@@ -19,14 +20,14 @@ def main():
     redsync = RedSyncEngine()
 
     if not enabled:
-        logging.info("Read-only preflight worker is disabled.")
+        logging.info("[INFO] MediaSync worker is disabled; waiting without processing validation jobs.")
         while True:
             time.sleep(3600)
 
     recovered = repo.requeue_stale_pair_validations()
     if recovered:
-        logging.warning("Requeued %s stale preflight request(s).", recovered)
-    logging.info("Read-only preflight worker enabled; it will not claim sync jobs.")
+        logging.info("[INFO] Recovered %s stale validation job(s) after worker startup.", recovered)
+    logging.info("[INFO] MediaSync worker enabled; polling validation queue every %s seconds.", poll_seconds)
     while True:
         validation = repo.claim_next_pair_validation()
         if not validation:
@@ -35,38 +36,42 @@ def main():
         validation_id = validation["id"]
         try:
             action = validation["claimed_action"]
+            logging.info("[INFO] Claimed validation id=%s action=%s.", validation_id, action)
             if action == "inspect":
+                logging.debug("[DEBUG] Starting source inspection for validation id=%s.", validation_id)
                 minimum_height = int(repo.get_app_setting("minimum_upgrade_height", "1080"))
                 result = inspect_pair(validation["source_snapshot"], minimum_height)
                 library = result["sources"].get("library", {})
                 upgrade = result["sources"].get("upgrade", {})
                 library_has_audio = any(stream.get("type") == "audio" for stream in library.get("streams", []))
                 upgrade_has_video = any(stream.get("type") == "video" for stream in upgrade.get("streams", []))
+                logging.debug("[DEBUG] Validation id=%s source availability: library=%s upgrade=%s library_audio=%s upgrade_video=%s.", validation_id, library.get("available"), upgrade.get("available"), library_has_audio, upgrade_has_video)
                 if library.get("available") and upgrade.get("available") and library_has_audio and upgrade_has_video:
                     result["redsync_analysis"] = redsync.analyze(validation_id, validation["source_snapshot"])
                     if result["redsync_analysis"]["status"] != "ok":
+                        logging.error("[ERROR] RedSync dry-run failed for validation id=%s exit_code=%s.", validation_id, result["redsync_analysis"].get("exit_code"))
                         result["review_reasons"].append("redsync_dry_run_failed")
                 else:
                     result["redsync_analysis"] = {"status": "skipped", "reason": "sources or required streams are unavailable"}
                     result["review_reasons"].append("redsync_analysis_skipped")
                 repo.complete_pair_validation(validation_id, result)
-                logging.info("Preflight %s finished; awaiting manual review.", validation_id)
+                logging.info("[INFO] Prevalidation id=%s finished; awaiting manual review. quality=%s redsync=%s.", validation_id, result.get("upgrade_quality_assessment"), (result.get("redsync_analysis") or {}).get("status"))
             elif action == "mux":
                 staged = run_approved_mux(validation_id, validation["source_snapshot"], validation["result"], redsync)
                 repo.complete_staged_pair_sync(validation_id, staged)
-                logging.info("Validation %s staged and verified; awaiting replacement approval.", validation_id)
+                logging.info("[INFO] Synchronization complete for validation id=%s; candidate=%s bytes=%s. Awaiting review.", validation_id, staged.get("output_path"), staged.get("output_size_bytes"))
             elif action == "replace":
                 replacement = replace_library_after_approval(validation_id, validation["source_snapshot"], validation["result"])
                 repo.complete_pair_replacement(validation_id, replacement)
-                logging.info("Validation %s replaced its library entry and retained the backup.", validation_id)
+                logging.info("[INFO] Library replacement complete for validation id=%s; target=%s backup=%s.", validation_id, replacement.get("target_path"), replacement.get("backup_path"))
             else:
                 raise ValueError(f"unknown validation action: {action}")
         except Exception:
-            logging.exception("Validation %s action %s failed.", validation_id, validation.get("claimed_action"))
+            logging.exception("[ERROR] Validation id=%s action=%s failed.", validation_id, validation.get("claimed_action"))
             try:
                 repo.fail_pair_validation(validation_id, "validation_operation_failed; inspect worker logs")
             except Exception:
-                logging.exception("Could not persist failure for preflight %s.", validation_id)
+                logging.exception("[ERROR] Could not persist failed state for validation id=%s.", validation_id)
 
 
 if __name__ == "__main__":

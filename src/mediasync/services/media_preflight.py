@@ -1,10 +1,13 @@
 """Read-only inspection of a matched library/upgrade source pair."""
 import json
+import logging
 import os
 import re
 import subprocess
 from pathlib import Path
 
+
+logger = logging.getLogger(__name__)
 
 MEDIA_ROOTS = {"library": Path("/media/library"), "upgrade": Path("/media/upgrade")}
 QUALITY_PATTERN = re.compile(r"(?<!\d)(2160|1440|1080|720|576|480|360)p", re.IGNORECASE)
@@ -134,12 +137,14 @@ def inspect_source(source):
     }
     path, path_error = _allowed_path(source)
     if path_error:
+        logger.error("[ERROR] Preflight source is unavailable: role=%s reason=%s.", role, path_error)
         report["error"] = path_error
         return report
 
     try:
         initial_stat = path.stat()
     except OSError:
+        logger.error("[ERROR] Source disappeared before inspection: role=%s.", role)
         report["error"] = "file_disappeared_before_inspection"
         return report
     initial_signature = (initial_stat.st_dev, initial_stat.st_ino, initial_stat.st_size, initial_stat.st_mtime_ns)
@@ -156,6 +161,7 @@ def inspect_source(source):
             timeout=120,
         )
     except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        logger.error("[ERROR] FFprobe inspection failed: role=%s error=%s.", role, exc)
         report["error"] = f"ffprobe_failed: {str(exc)[:1000]}"
         return report
 
@@ -181,11 +187,13 @@ def inspect_source(source):
     report["audio_stream_count"] = sum(1 for stream in streams if stream.get("codec_type") == "audio")
     report["subtitle_stream_count"] = sum(1 for stream in streams if stream.get("codec_type") == "subtitle")
     report["mediainfo"] = _mediainfo_summary(path)
+    logger.debug("[DEBUG] Source inspected: role=%s size_bytes=%s audio_tracks=%s subtitle_tracks=%s chapters=%s.", role, report.get("size_bytes"), report.get("audio_stream_count"), report.get("subtitle_stream_count"), report.get("chapter_count"))
     try:
         final_stat = path.stat()
         final_signature = (final_stat.st_dev, final_stat.st_ino, final_stat.st_size, final_stat.st_mtime_ns)
         report["stable_during_inspection"] = final_signature == initial_signature
         if not report["stable_during_inspection"]:
+            logger.error("[ERROR] Source changed while being inspected: role=%s.", role)
             report["error"] = "file_changed_during_inspection"
     except OSError:
         report["stable_during_inspection"] = False
@@ -214,6 +222,7 @@ def assess_upgrade_quality(upgrade_report, minimum_height=1080):
 
 
 def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
+    logger.info("[INFO] Starting pair preflight: media_key=%s minimum_upgrade_height=%s.", source_snapshot.get("media_key"), minimum_upgrade_height)
     sources = {}
     for role in ("library", "upgrade"):
         source = source_snapshot.get(role)
@@ -233,6 +242,8 @@ def inspect_pair(source_snapshot, minimum_upgrade_height=1080):
     if upgrade_quality != "meets_minimum_height":
         issues.append(f"upgrade_quality_{upgrade_quality}")
 
+    logger.info("[INFO] Pair preflight completed: media_key=%s quality=%s review_reasons=%s.", source_snapshot.get("media_key"), upgrade_quality, len(issues))
+    logger.debug("[DEBUG] Pair preflight review reasons: media_key=%s reasons=%s.", source_snapshot.get("media_key"), issues)
     return {
         "outcome": "awaiting_review",
         "read_only": True,
