@@ -281,7 +281,7 @@ def _rate(value):
 
 
 def assess_audio_timing(preflight, analysis):
-    """Flag frame-rate conversions RedSync's proposed audio timeline did not apply."""
+    """Assess RedSync's audio-to-audio anchor map; video timing is context only."""
     sources = preflight.get("sources") or {}
     library = sources.get("library") or {}
     upgrade = sources.get("upgrade") or {}
@@ -304,62 +304,69 @@ def assess_audio_timing(preflight, analysis):
         audio_duration = float(audio_duration) if audio_duration is not None else None
     except (TypeError, ValueError):
         audio_duration = None
-    plan = (analysis.get("json_result") or {}).get("sources") or []
-    audio_plan = next((s for s in plan if "audio" in (s.get("roles") or [])), {})
+    audio_plan = analysis.get("audio_alignment") or {}
+    samples = int(audio_plan.get("samples") or 0)
     scale = audio_plan.get("scale")
-    fps_stretch = bool(audio_plan.get("fps_stretch"))
-
+    sync_ms = audio_plan.get("sync_ms")
+    residual_ms = audio_plan.get("residual_ms")
+    segments = audio_plan.get("segments") or []
+    gaps = audio_plan.get("gaps") or []
     nominal_factor = library_fps / upgrade_fps if library_fps and upgrade_fps else None
     duration_factor = upgrade_duration / audio_duration if audio_duration and upgrade_duration else None
-    fps_mismatch = nominal_factor is not None and abs(nominal_factor - 1.0) > 0.002
-    # RedSync may report the applied stretch either as a scale or as its explicit
-    # fps_stretch marker. A successful process exit alone is not evidence of it.
-    expected_scale = duration_factor if duration_factor is not None else nominal_factor
     try:
-        scale_applied = abs(float(scale) - expected_scale) <= 0.002 if scale is not None and expected_scale is not None else False
+        scale_valid = float(scale) > 0
     except (TypeError, ValueError):
-        scale_applied = False
-    duration_mismatch = duration_factor is not None and abs(duration_factor - 1.0) > 0.002
-    compensated = fps_stretch or scale_applied
-    # Video FPS differences are contextual evidence. The extracted audio's
-    # duration is the stronger signal when available; flag FPS alone only when
-    # that track duration could not be measured.
-    unresolved_timing_mismatch = duration_mismatch or (fps_mismatch and audio_duration is None)
-    requires_review = bool(unresolved_timing_mismatch and not compensated)
-
-    if requires_review and fps_mismatch:
-        classification = "frame_rate_conversion_unresolved"
-    elif requires_review:
-        classification = "audio_duration_mismatch_unresolved"
-    elif fps_mismatch and compensated:
-        classification = "frame_rate_conversion_compensated"
-    elif fps_mismatch:
-        classification = "fps_diff_audio_duration_matches"
-    elif duration_mismatch and compensated:
-        classification = "audio_duration_adjustment_compensated"
-    elif duration_mismatch:
-        classification = "audio_duration_mismatch"
+        scale_valid = False
+    try:
+        residual_valid = residual_ms is not None and float(residual_ms) >= 0
+    except (TypeError, ValueError):
+        residual_valid = False
+    try:
+        max_residual_ms = float(os.getenv("MEDIASYNC_AUDIO_MAX_RESIDUAL_MS", "100"))
+    except ValueError:
+        max_residual_ms = 100.0
+    requires_review = bool(
+        analysis.get("status") != "ok"
+        or samples < 4
+        or not scale_valid
+        or not segments
+        or not residual_valid
+        or float(residual_ms) > max_residual_ms
+    )
+    fps_conversion = str(audio_plan.get("fps_conversion") or "")
+    if requires_review:
+        classification = "insufficient_or_weak_audio_alignment"
+    elif len(segments) > 1 or gaps:
+        classification = "piecewise_audio_alignment"
+    elif abs(float(scale) - 1.0) > 0.0002:
+        classification = "linear_audio_drift"
+    elif sync_ms is not None and abs(float(sync_ms)) > 1:
+        classification = "constant_audio_offset"
     elif library_fps and upgrade_fps:
         classification = "same_frame_rate"
     else:
-        classification = "insufficient_frame_rate_data"
+        classification = "audio_aligned"
 
     return {
         "classification": classification,
         "library_video_fps": library_fps,
         "upgrade_video_fps": upgrade_fps,
-        "nominal_target_timestamp_factor": nominal_factor,
+        "nominal_video_fps_factor": nominal_factor,
         "audio_duration_seconds": audio_duration,
         "upgrade_duration_seconds": upgrade_duration,
         "duration_ratio_upgrade_to_audio": duration_factor,
         "redsync_audio_scale": scale,
-        "redsync_audio_delay_ms": audio_plan.get("delay_ms"),
+        "redsync_audio_delay_ms": sync_ms,
         "redsync_audio_score": audio_plan.get("score"),
         "redsync_audio_drift_ppm": audio_plan.get("drift_ppm"),
-        "redsync_fps_conversion": audio_plan.get("fps_conversion"),
-        "redsync_fps_stretch": fps_stretch,
+        "redsync_fps_conversion": fps_conversion,
+        "redsync_audio_samples": samples,
+        "redsync_audio_residual_ms": residual_ms,
+        "redsync_audio_segments": len(segments),
+        "redsync_audio_gaps": len(gaps),
+        "max_residual_ms": max_residual_ms,
         "requires_manual_review": requires_review,
-        "review_reason": "RedSync did not apply the required audio timeline conversion" if requires_review else None,
+        "review_reason": "RedSync did not find a sufficiently supported audio alignment map" if requires_review else None,
     }
 
 

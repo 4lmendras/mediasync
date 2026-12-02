@@ -164,52 +164,228 @@ class RedSyncEngine:
             "duration_seconds": audio_duration,
         }
 
+    @staticmethod
+    def _select_reference_audio(preflight):
+        streams = [
+            stream for stream in ((preflight.get("sources") or {}).get("upgrade") or {}).get("streams", [])
+            if stream.get("type") == "audio"
+        ]
+        if not streams:
+            raise ValueError("the upgrade file has no reference audio track")
+        english = [
+            stream for stream in streams
+            if str(stream.get("language_tag") or "").lower() in {"eng", "en", "english"}
+            or str(stream.get("language_tag") or "").lower().startswith("en-")
+        ]
+        if len(english) == 1:
+            return english[0], "unique_english_track"
+        defaults = [stream for stream in streams if stream.get("default")]
+        if len(defaults) == 1:
+            return defaults[0], "unique_default_track"
+        if len(streams) == 1:
+            return streams[0], "only_upgrade_audio_track"
+        return streams[0], "first_upgrade_audio_track_fallback"
+
+    def _extract_reference_audio_track(self, validation_id, snapshot, preflight):
+        source_report = (preflight.get("sources") or {}).get("upgrade") or {}
+        source_path = Path(self._checked_source_path(validation_id, "upgrade", snapshot, preflight))
+        stream, selection_method = self._select_reference_audio(preflight)
+        stream_index = int(stream.get("index"))
+        input_dir = OUTPUT_ROOT / f"pair-validation-{int(validation_id)}" / "inputs"
+        input_dir.mkdir(parents=True, exist_ok=True)
+        output_path = input_dir / f"upgrade-reference-audio-{stream_index}.mka"
+        language = str(stream.get("language_tag") or "und")
+        command = [
+            "ffmpeg", "-v", "error", "-i", str(source_path),
+            "-map", f"0:{stream_index}", "-c:a", "copy", "-vn", "-sn", "-dn",
+            "-map_metadata", "0", "-metadata:s:a:0", f"language={language}",
+            "-f", "matroska", "-y", str(output_path),
+        ]
+        logger.info(
+            "[INFO] Extracting RedSync reference audio by stream-copy: validation_id=%s stream_index=%s codec=%s language=%s selection=%s.",
+            validation_id, stream_index, stream.get("codec"), language, selection_method,
+        )
+        logger.debug("[DEBUG] Reference audio extraction command: %r", command)
+        extracted = subprocess.run(command, check=False, capture_output=True, text=True, timeout=self.timeout, shell=False)
+        if extracted.returncode != 0 or not output_path.is_file() or output_path.stat().st_size <= 0:
+            logger.error("[ERROR] Reference audio extraction failed: validation_id=%s exit_code=%s stderr=%s.", validation_id, extracted.returncode, (extracted.stderr or "")[-2000:])
+            raise RuntimeError("FFmpeg could not extract the selected upgrade reference audio")
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_streams", "-show_format", "-of", "json", str(output_path)],
+            check=False, capture_output=True, text=True, timeout=120, shell=False,
+        )
+        try:
+            probe_data = json.loads(probe.stdout) if probe.returncode == 0 else {}
+            output_streams = probe_data.get("streams", [])
+            duration = float((probe_data.get("format") or {}).get("duration") or output_streams[0].get("duration"))
+        except (json.JSONDecodeError, TypeError, ValueError, IndexError):
+            output_streams = []
+            duration = None
+        self._checked_source_path(validation_id, "upgrade", snapshot, preflight)
+        if len(output_streams) != 1 or output_streams[0].get("codec_name") != stream.get("codec"):
+            logger.error("[ERROR] Extracted reference audio codec did not match selected upgrade stream: validation_id=%s.", validation_id)
+            raise RuntimeError("extracted reference audio did not preserve the selected upgrade codec")
+        return {
+            "output_path": str(output_path.resolve()),
+            "source_path": str(source_path),
+            "source_stream_index": stream_index,
+            "source_codec": stream.get("codec"),
+            "output_codec": output_streams[0].get("codec_name"),
+            "language_tag": language,
+            "selection_method": selection_method,
+            "stream_copy": True,
+            "reencoded": False,
+            "duration_seconds": duration,
+        }
+
+    def _audio_sync_command(self, reference_path, target_path, dry_run, output_path=None, alignment_plan_path=None):
+        command = [
+            self.binary, "sync", str(reference_path), str(target_path),
+            "--format", "mka", "--language", "spa", "--json", "--events-json",
+        ]
+        if dry_run:
+            command.append("--dry-run")
+        else:
+            command.extend(["--output", str(output_path)])
+            if alignment_plan_path:
+                command.extend(["--write-alignment-plan", str(alignment_plan_path)])
+        return command
+
+    @staticmethod
+    def _single_sync_result(result):
+        parsed = result.get("json_result")
+        if isinstance(parsed, list):
+            return parsed[0] if len(parsed) == 1 and isinstance(parsed[0], dict) else None
+        return parsed if isinstance(parsed, dict) else None
+
     def analyze(self, validation_id, snapshot, preflight):
-        logger.info("[INFO] Starting RedSync dry-run for validation id=%s.", validation_id)
+        logger.info("[INFO] Starting standalone audio-to-audio RedSync analysis for validation id=%s.", validation_id)
         extraction = self._extract_library_audio_track(validation_id, snapshot, preflight)
-        video_path = self._checked_source_path(validation_id, "upgrade", snapshot, preflight)
-        subtitle_path = extraction["source_path"]
-        command, work_dir, _ = self._command(validation_id, snapshot, dry_run=True, audio_path=extraction["output_path"], subtitle_path=subtitle_path, video_path=video_path)
+        reference = self._extract_reference_audio_track(validation_id, snapshot, preflight)
+        work_dir = OUTPUT_ROOT / f"pair-validation-{int(validation_id)}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        command = self._audio_sync_command(reference["output_path"], extraction["output_path"], dry_run=True)
         result = self._run(command, work_dir)
         self._checked_source_path(validation_id, "library", snapshot, preflight)
         self._checked_source_path(validation_id, "upgrade", snapshot, preflight)
-        result.update({"status": "ok" if result["exit_code"] == 0 and result["json_result"] is not None else "error", "command": command, "dry_run": True})
+        alignment = self._single_sync_result(result)
+        has_anchors = bool(
+            alignment
+            and int(alignment.get("samples") or 0) >= 4
+            and isinstance(alignment.get("segments"), list)
+            and len(alignment["segments"]) >= 1
+            and isinstance(alignment.get("scale"), (int, float))
+            and float(alignment.get("scale")) > 0
+        )
+        result.update({
+            "status": "ok" if result["exit_code"] == 0 and has_anchors else "error",
+            "command": command,
+            "dry_run": True,
+            "audio_alignment": alignment,
+        })
         result["audio_extraction"] = extraction
+        result["reference_audio_extraction"] = reference
         result["selected_audio_stream_index"] = extraction["source_stream_index"]
-        result["subtitle_source_path"] = subtitle_path
         if result["status"] == "error" and not result.get("stderr"):
-            result["error"] = result.get("json_parse_error") or "RedSync dry-run returned a non-zero exit code"
-        logger.info("[INFO] RedSync dry-run result for validation id=%s: status=%s.", validation_id, result["status"])
+            result["error"] = result.get("json_parse_error") or "RedSync did not produce at least four reliable audio anchors"
+        logger.info(
+            "[INFO] RedSync audio-to-audio dry-run result: validation_id=%s status=%s samples=%s scale=%s sync_ms=%s residual_ms=%s.",
+            validation_id, result["status"], (alignment or {}).get("samples"), (alignment or {}).get("scale"),
+            (alignment or {}).get("sync_ms"), (alignment or {}).get("residual_ms"),
+        )
         if result.get("json_parse_error"):
             logger.error("[ERROR] RedSync JSON output could not be parsed for validation id=%s.", validation_id)
         return result
 
     def create_staged_output(self, validation_id, snapshot, preflight):
-        logger.info("[INFO] Starting approved RedSync synchronization for validation id=%s.", validation_id)
+        logger.info("[INFO] Starting verified standalone audio synchronization for validation id=%s.", validation_id)
         extraction = self._extract_library_audio_track(validation_id, snapshot, preflight)
-        video_path = self._checked_source_path(validation_id, "upgrade", snapshot, preflight)
-        subtitle_path = extraction["source_path"]
-        command, work_dir, output_dir = self._command(validation_id, snapshot, dry_run=False, audio_path=extraction["output_path"], subtitle_path=subtitle_path, video_path=video_path)
+        reference = self._extract_reference_audio_track(validation_id, snapshot, preflight)
+        upgrade_path = self._checked_source_path(validation_id, "upgrade", snapshot, preflight)
+        library_path = self._checked_source_path(validation_id, "library", snapshot, preflight)
+        work_dir = OUTPUT_ROOT / f"pair-validation-{int(validation_id)}"
+        audio_output_dir = work_dir / "output" / "audio"
+        plan_dir = work_dir / "plan"
+        audio_output_dir.mkdir(parents=True, exist_ok=True)
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        aligned_audio = audio_output_dir / f"mediasync-validation-{int(validation_id)}-spanish.mka"
+        alignment_plan = plan_dir / "audio-alignment.json"
+        for stale in (aligned_audio, alignment_plan):
+            if stale.exists():
+                stale.unlink()
+        command = self._audio_sync_command(
+            reference["output_path"], extraction["output_path"], dry_run=False,
+            output_path=aligned_audio, alignment_plan_path=alignment_plan,
+        )
         result = self._run(command, work_dir)
         self._checked_source_path(validation_id, "library", snapshot, preflight)
         self._checked_source_path(validation_id, "upgrade", snapshot, preflight)
+        sync_result = self._single_sync_result(result)
+        verification = (sync_result or {}).get("verification") or {}
         if result["exit_code"] != 0:
-            raise RuntimeError(f"RedSync mux failed ({result['exit_code']}): {(result.get('stderr') or result.get('stdout') or '')[-2000:]}")
+            raise RuntimeError(f"RedSync audio render failed ({result['exit_code']}): {(result.get('stderr') or result.get('stdout') or '')[-2000:]}")
+        try:
+            minimum_samples = int(sync_result.get("samples") or 0)
+            render_residual = float(sync_result.get("residual_ms"))
+            maximum_residual = float(os.getenv("MEDIASYNC_AUDIO_MAX_RESIDUAL_MS", "100"))
+        except (AttributeError, TypeError, ValueError):
+            minimum_samples, render_residual, maximum_residual = 0, float("inf"), 100.0
+        if (
+            not sync_result or not verification.get("passed") or minimum_samples < 4
+            or render_residual > maximum_residual
+            or not aligned_audio.is_file() or aligned_audio.stat().st_size <= 0
+        ):
+            raise RuntimeError("RedSync did not produce an audio file with a passing sync verification")
+        if not alignment_plan.is_file() or alignment_plan.stat().st_size <= 0:
+            raise RuntimeError("RedSync did not write the verified audio alignment plan")
+
+        measured = (preflight.get("redsync_analysis") or {}).get("audio_alignment") or {}
+        if measured:
+            try:
+                same_scale = abs(float(sync_result.get("scale")) - float(measured.get("scale"))) <= 0.0002
+                same_offset = abs(float(sync_result.get("sync_ms")) - float(measured.get("sync_ms"))) <= 50
+            except (TypeError, ValueError):
+                same_scale = same_offset = False
+            if not same_scale or not same_offset:
+                raise RuntimeError("the measured audio map changed between review and verified rendering")
+
+        output_dir = work_dir / "output"
+        output_dir.mkdir(parents=True, exist_ok=True)
         output = output_dir / f"mediasync-validation-{int(validation_id)}.mkv"
-        if not output.is_file() or output.stat().st_size <= 0:
-            candidates = [p for p in output_dir.glob("*.mkv") if p.is_file() and p.stat().st_size > 0]
-            if len(candidates) != 1:
-                raise RuntimeError("RedSync reported success but the staging folder does not contain exactly one output MKV")
-            output = candidates[0]
+        if output.exists():
+            output.unlink()
+        command_mux = [
+            "mkvmerge", "--no-date", "--output", str(output),
+            upgrade_path,
+            "--language", "0:spa", "--track-name", "0:Castellano sincronizado",
+            "--default-track", "0:no", "--compression", "0:none", str(aligned_audio),
+            "--language", "0:spa", "--track-name", "0:Castellano original (sin sincronizar)",
+            "--default-track", "0:no", "--compression", "0:none", str(extraction["output_path"]),
+            "--no-video", "--no-audio", "--no-chapters", "--no-global-tags", "--no-attachments",
+            library_path,
+        ]
+        logger.info("[INFO] Muxing verified Spanish audio with upgrade tracks and library subtitles: validation_id=%s.", validation_id)
+        logger.debug("[DEBUG] Verified-audio mkvmerge command: %r", command_mux)
+        mux_result = subprocess.run(command_mux, check=False, capture_output=True, text=True, timeout=self.timeout, shell=False)
+        if mux_result.returncode != 0 or not output.is_file() or output.stat().st_size <= 0:
+            logger.error("[ERROR] Verified-audio mux failed: validation_id=%s exit_code=%s stderr=%s.", validation_id, mux_result.returncode, (mux_result.stderr or mux_result.stdout or "")[-2000:])
+            raise RuntimeError(f"MKVToolNix mux failed ({mux_result.returncode}): {(mux_result.stderr or mux_result.stdout or '')[-2000:]}")
         logger.info("[INFO] RedSync candidate created for validation id=%s: path=%s size_bytes=%s.", validation_id, output, output.stat().st_size)
         return {
-            "command": command,
-            "redsync": result,
+            "command": command_mux,
+            "audio_sync_command": command,
+            "audio_sync": result,
+            "audio_sync_result": sync_result,
+            "alignment_plan_path": str(alignment_plan.resolve()),
             "output_path": str(output.resolve()),
             "output_size_bytes": output.stat().st_size,
             "staging_directory": str(output_dir.resolve()),
             "audio_extraction": extraction,
+            "reference_audio_extraction": reference,
+            "aligned_audio_path": str(aligned_audio.resolve()),
+            "library_source_path": library_path,
+            "upgrade_source_path": upgrade_path,
             "selected_audio_stream_index": extraction["source_stream_index"],
-            "subtitle_source_path": subtitle_path,
-            "recode_policy": "stream_copy_only; AC3 source audio is never replaced by a recode",
+            "subtitle_source_path": library_path,
+            "recode_policy": "preserve upgrade tracks and original Spanish audio; add verified synchronized Spanish track as a separate track",
         }

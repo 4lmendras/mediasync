@@ -406,6 +406,10 @@ class SQLiteJobRepository:
                 conn.rollback()
                 raise ValueError("cannot approve muxing until a library audio track has been selected")
             timing = (report.get("redsync_analysis") or {}).get("timing_assessment")
+            audio_map = (report.get("redsync_analysis") or {}).get("audio_alignment") or {}
+            if decision == "approve_sync" and int(audio_map.get("samples") or 0) < 4:
+                conn.rollback()
+                raise ValueError("cannot approve muxing without at least four reliable audio anchors")
             if decision == "approve_sync" and not timing:
                 conn.rollback()
                 raise ValueError("cannot approve muxing until a fresh audio timing assessment is available")
@@ -505,7 +509,8 @@ class SQLiteJobRepository:
             result = json.loads(row["result_json"])
             result["redsync_analysis"] = analysis
             reasons = result.setdefault("review_reasons", [])
-            timing_reason = "audio_timing_mismatch_unresolved"
+            timing_reason = "audio_alignment_unresolved"
+            reasons[:] = [reason for reason in reasons if reason != "audio_timing_mismatch_unresolved"]
             if (analysis.get("timing_assessment") or {}).get("requires_manual_review"):
                 if timing_reason not in reasons:
                     reasons.append(timing_reason)
@@ -514,6 +519,8 @@ class SQLiteJobRepository:
             if analysis.get("status") != "ok":
                 if "redsync_dry_run_failed" not in reasons:
                     reasons.append("redsync_dry_run_failed")
+            else:
+                reasons[:] = [reason for reason in reasons if reason != "redsync_dry_run_failed"]
             conn.execute(
                 "UPDATE pair_validations SET state='awaiting_review',result_json=?,updated_at=? WHERE id=? AND state='planning'",
                 (json.dumps(result, ensure_ascii=False), now, validation_id),

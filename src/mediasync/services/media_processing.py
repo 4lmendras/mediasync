@@ -56,21 +56,25 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         raise RuntimeError("the selected Spanish library audio stream is missing from the preflight report")
     library_subtitles = [stream for stream in library_streams if stream.get("type") == "subtitle"]
     expected = _stream_counts(upgrade_streams)
+    aligned_audio = mux_info.get("audio_sync_result") or {}
+    verification = aligned_audio.get("verification") or {}
+    sync_samples = int(aligned_audio.get("samples") or 0)
+    if not verification.get("passed") or sync_samples < 4:
+        raise RuntimeError("candidate has no verified RedSync audio alignment")
     expected.update(_stream_counts([selected_audio, *library_subtitles]))
     command = mux_info.get("command") or []
-    def option_value(option):
-        try:
-            return command[command.index(option) + 1]
-        except (ValueError, IndexError):
-            return None
     library_path = (snapshot.get("library") or {}).get("media_path")
     audio_extraction = mux_info.get("audio_extraction") or {}
+    reference_extraction = mux_info.get("reference_audio_extraction") or {}
     audio_path = Path(audio_extraction.get("output_path") or "").resolve(strict=True)
+    aligned_path = Path(mux_info.get("aligned_audio_path") or "").resolve(strict=True)
+    reference_path = Path(reference_extraction.get("output_path") or "").resolve(strict=True)
     audio_input_root = (OUTPUT_ROOT / f"pair-validation-{int(validation_id)}" / "inputs").resolve(strict=True)
     audio_path_is_staged = os.path.commonpath((str(audio_input_root), str(audio_path))) == str(audio_input_root)
+    reference_path_is_staged = os.path.commonpath((str(audio_input_root), str(reference_path))) == str(audio_input_root)
     expected_audio_source = str(Path(library_path).resolve(strict=True))
     audio_source_confirmed = (
-        option_value("--audio") == str(audio_path)
+        str(audio_path) in command
         and audio_path_is_staged
         and audio_extraction.get("source_path") == expected_audio_source
         and audio_extraction.get("source_stream_index") == int(selected_index)
@@ -78,10 +82,25 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         and audio_extraction.get("stream_copy") is True
         and audio_extraction.get("reencoded") is False
     )
+    reference_source_confirmed = (
+        str(reference_path) in (mux_info.get("audio_sync_command") or [])
+        and reference_path_is_staged
+        and reference_extraction.get("source_path") == str(Path((snapshot.get("upgrade") or {}).get("media_path") or "").resolve(strict=True))
+        and reference_extraction.get("stream_copy") is True
+        and reference_extraction.get("reencoded") is False
+        and reference_extraction.get("source_codec") == reference_extraction.get("output_codec")
+    )
+    aligned_audio_confirmed = (
+        str(aligned_path) in command
+        and aligned_path.is_file()
+        and aligned_audio.get("verification", {}).get("passed") is True
+        and aligned_audio.get("reference") == str(reference_path)
+        and aligned_audio.get("target") == str(audio_path)
+    )
     resolved_library_path = str(Path(library_path).resolve(strict=True))
-    subtitle_source_confirmed = option_value("--subs") == resolved_library_path and mux_info.get("subtitle_source_path") == resolved_library_path
-    if not audio_source_confirmed or not subtitle_source_confirmed or "--keep" not in command:
-        raise RuntimeError("RedSync inputs do not match the selected library audio/subtitle sources and keep policy")
+    subtitle_source_confirmed = resolved_library_path in command and mux_info.get("subtitle_source_path") == resolved_library_path
+    if not audio_source_confirmed or not reference_source_confirmed or not aligned_audio_confirmed or not subtitle_source_confirmed:
+        raise RuntimeError("staged mux inputs do not match the verified library and upgrade audio sources")
     actual = _stream_counts(streams)
     missing = []
     for key, count in expected.items():
@@ -116,15 +135,29 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         if stream.get("type") == "audio" and stream.get("codec") == selected_audio.get("codec")
         and is_spanish_language(stream.get("language_tag"))
     )
+    expected_spanish_tracks = upgrade_same_codec_spanish_count + 1
     selected_audio_codec_preserved = (
         output_audio_codec_count >= upgrade_same_codec_audio_count + 1
-        and output_selected_spanish_count >= upgrade_same_codec_spanish_count + 1
+        and output_selected_spanish_count >= expected_spanish_tracks
     )
+    output_audio = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    original_spanish_track_named = any(
+        "original" in str((stream.get("tags") or {}).get("title") or "").lower()
+        and stream.get("codec_name") == selected_audio.get("codec")
+        and is_spanish_language((stream.get("tags") or {}).get("language"))
+        for stream in output_audio
+    )
+    synchronized_spanish_track_named = any(
+        "sincronizado" in str((stream.get("tags") or {}).get("title") or "").lower()
+        and is_spanish_language((stream.get("tags") or {}).get("language"))
+        for stream in output_audio
+    )
+    both_spanish_versions_named = original_spanish_track_named and synchronized_spanish_track_named
     expected_library_subtitles = len(library_subtitles)
     upgrade_subtitle_count = sum(1 for stream in upgrade_streams if stream.get("type") == "subtitle")
     output_subtitle_count = sum(count for (kind, _codec), count in actual.items() if kind == "subtitle")
     library_subtitles_added = output_subtitle_count >= upgrade_subtitle_count + expected_library_subtitles
-    passed = bool(size_bytes > 0 and is_matroska and target_dimensions_match and not missing and chapter_count >= expected_chapters and selected_audio_codec_preserved and library_subtitles_added and audio_source_confirmed and subtitle_source_confirmed)
+    passed = bool(size_bytes > 0 and is_matroska and target_dimensions_match and not missing and chapter_count >= expected_chapters and selected_audio_codec_preserved and both_spanish_versions_named and library_subtitles_added and audio_source_confirmed and reference_source_confirmed and aligned_audio_confirmed and subtitle_source_confirmed)
     summary = {
         "passed": passed,
         "output_size_bytes": size_bytes,
@@ -139,8 +172,14 @@ def verify_staged_sync(validation_id, snapshot, preflight, mux_info):
         "selected_library_audio_stream_index": selected_index,
         "selected_library_audio_codec": selected_audio.get("codec"),
         "selected_library_audio_codec_preserved": selected_audio_codec_preserved,
+        "synchronized_spanish_track_codec": next((stream.get("codec_name") for stream in output_audio if "sincronizado" in str((stream.get("tags") or {}).get("title") or "").lower()), None),
         "selected_library_audio_spanish_tag_present": output_selected_spanish_count >= upgrade_same_codec_spanish_count + 1,
         "audio_source_confirmed_from_library_stream_copy": audio_source_confirmed,
+        "reference_audio_confirmed_from_upgrade_stream_copy": reference_source_confirmed,
+        "aligned_audio_verified_by_redsync": aligned_audio_confirmed,
+        "redsync_samples": sync_samples,
+        "redsync_verification": verification,
+        "both_original_and_synchronized_spanish_tracks_named": both_spanish_versions_named,
         "subtitle_source_confirmed_as_library_file": subtitle_source_confirmed,
         "library_subtitle_streams_expected": expected_library_subtitles,
         "library_subtitle_streams_added": library_subtitles_added,
@@ -173,6 +212,9 @@ def run_approved_mux(validation_id, snapshot, preflight, engine: RedSyncEngine |
         logger.error("[ERROR] Refusing synchronization without a successful RedSync dry-run: validation_id=%s.", validation_id)
         raise ValueError("a successful RedSync dry-run is required before muxing")
     timing = (preflight.get("redsync_analysis") or {}).get("timing_assessment") or {}
+    audio_map = (preflight.get("redsync_analysis") or {}).get("audio_alignment") or {}
+    if not audio_map or int(audio_map.get("samples") or 0) < 4:
+        raise ValueError("a RedSync audio map with at least four anchors is required before muxing")
     if not timing:
         logger.error("[ERROR] Refusing synchronization without a recorded audio timing assessment: validation_id=%s.", validation_id)
         raise ValueError("a fresh audio timing assessment is required before muxing")

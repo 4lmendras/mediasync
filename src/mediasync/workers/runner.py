@@ -53,20 +53,19 @@ def main():
                         timing = assess_audio_timing(result, result["redsync_analysis"])
                         result["redsync_analysis"]["timing_assessment"] = timing
                         if timing["requires_manual_review"]:
-                            result["review_reasons"].append("audio_timing_mismatch_unresolved")
+                            result["review_reasons"].append("audio_alignment_unresolved")
                             logging.warning(
-                                "[WARNING] Audio timing needs manual review: validation_id=%s class=%s library_fps=%s upgrade_fps=%s nominal_factor=%s redsync_scale=%s.",
-                                validation_id, timing["classification"], timing["library_video_fps"],
-                                timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
-                                timing["redsync_audio_scale"],
+                                "[WARNING] Audio alignment needs manual review: validation_id=%s class=%s samples=%s residual_ms=%s scale=%s.",
+                                validation_id, timing["classification"], timing["redsync_audio_samples"],
+                                timing["redsync_audio_residual_ms"], timing["redsync_audio_scale"],
                             )
                         logging.info(
-                            "[INFO] Audio timing assessment: validation_id=%s classification=%s library_fps=%s upgrade_fps=%s nominal_factor=%s duration_factor=%s RedSync_scale=%s drift_ppm=%s fps_stretch=%s manual_review=%s.",
-                            validation_id, timing["classification"], timing["library_video_fps"],
-                            timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
-                            timing["duration_ratio_upgrade_to_audio"], timing["redsync_audio_scale"],
-                            timing["redsync_audio_drift_ppm"], timing["redsync_fps_stretch"],
-                            timing["requires_manual_review"],
+                            "[INFO] Audio-to-audio alignment: validation_id=%s class=%s sync_ms=%s scale=%s drift_ppm=%s samples=%s residual_ms=%s segments=%s gaps=%s fps_conversion=%s manual_review=%s.",
+                            validation_id, timing["classification"], timing["redsync_audio_delay_ms"],
+                            timing["redsync_audio_scale"], timing["redsync_audio_drift_ppm"],
+                            timing["redsync_audio_samples"], timing["redsync_audio_residual_ms"],
+                            timing["redsync_audio_segments"], timing["redsync_audio_gaps"],
+                            timing["redsync_fps_conversion"], timing["requires_manual_review"],
                         )
                         if result["redsync_analysis"]["status"] != "ok":
                             logging.error("[ERROR] RedSync dry-run failed for validation id=%s exit_code=%s.", validation_id, result["redsync_analysis"].get("exit_code"))
@@ -86,18 +85,17 @@ def main():
                 analysis["timing_assessment"] = timing
                 if timing["requires_manual_review"]:
                     logging.warning(
-                        "[WARNING] Audio timing needs manual review after track selection: validation_id=%s class=%s library_fps=%s upgrade_fps=%s nominal_factor=%s redsync_scale=%s.",
-                        validation_id, timing["classification"], timing["library_video_fps"],
-                        timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
-                        timing["redsync_audio_scale"],
+                        "[WARNING] Audio alignment needs manual review after track selection: validation_id=%s class=%s samples=%s residual_ms=%s scale=%s.",
+                        validation_id, timing["classification"], timing["redsync_audio_samples"],
+                        timing["redsync_audio_residual_ms"], timing["redsync_audio_scale"],
                     )
                 logging.info(
-                    "[INFO] Audio timing assessment after track selection: validation_id=%s classification=%s library_fps=%s upgrade_fps=%s nominal_factor=%s duration_factor=%s RedSync_scale=%s drift_ppm=%s fps_stretch=%s manual_review=%s.",
-                    validation_id, timing["classification"], timing["library_video_fps"],
-                    timing["upgrade_video_fps"], timing["nominal_target_timestamp_factor"],
-                    timing["duration_ratio_upgrade_to_audio"], timing["redsync_audio_scale"],
-                    timing["redsync_audio_drift_ppm"], timing["redsync_fps_stretch"],
-                    timing["requires_manual_review"],
+                    "[INFO] Audio-to-audio alignment after track selection: validation_id=%s class=%s sync_ms=%s scale=%s drift_ppm=%s samples=%s residual_ms=%s segments=%s gaps=%s fps_conversion=%s manual_review=%s.",
+                    validation_id, timing["classification"], timing["redsync_audio_delay_ms"],
+                    timing["redsync_audio_scale"], timing["redsync_audio_drift_ppm"],
+                    timing["redsync_audio_samples"], timing["redsync_audio_residual_ms"],
+                    timing["redsync_audio_segments"], timing["redsync_audio_gaps"],
+                    timing["redsync_fps_conversion"], timing["requires_manual_review"],
                 )
                 repo.complete_pair_plan(validation_id, analysis)
                 logging.info("[INFO] RedSync dry-run completed after audio selection: validation id=%s status=%s.", validation_id, analysis.get("status"))
