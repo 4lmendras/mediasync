@@ -52,6 +52,9 @@
         {% elif validation.state in ["sync_approved", "muxing"] %}<p class="notice">Sincronización iniciada. Se está creando y verificando un archivo candidato en staging; el original permanece intacto.</p>
         {% elif validation.state == "ready_for_approval" %}
           <div class="notice"><p>Resultado temporal verificado: <code>{{ validation.result.staged_sync.output_path }}</code></p><p>Comprobación de pistas preservadas: {{ "correcta" if validation.result.staged_sync.preservation_check.passed else "fallida" }} · tamaño {{ validation.result.staged_sync.output_size_bytes }} bytes.</p></div>
+          {% if validation.result.staged_sync.mux_warnings %}
+            <div class="notice"><strong>Advertencias de multiplexación</strong><ul>{% for warning in validation.result.staged_sync.mux_warnings %}<li>{{ warning }}</li>{% endfor %}</ul><p>Comprueba el audio castellano sincronizado y la pista original antes de aprobar la sustitución.</p></div>
+          {% endif %}
           {% if replace_enabled %}<form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="approve_replace"><button type="submit">Aprobar sustitución y conservar respaldo</button></form>{% else %}<p class="muted">La sustitución está desactivada. Habilita <code>MEDIASYNC_REPLACE_ENABLED=true</code> y el montaje de biblioteca en escritura para activar esta decisión.</p>{% endif %}
           <form method="post" action="/validations/{{ validation.id }}/decision"><input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Rechazar sustitución</button></form>
         {% elif validation.state in ["replace_approved", "replacing"] %}<p class="notice">Sustitución aprobada; el worker comprobará que el original no haya cambiado y conservará una copia de respaldo.</p>

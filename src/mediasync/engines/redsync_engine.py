@@ -354,7 +354,7 @@ class RedSyncEngine:
         if output.exists():
             output.unlink()
         command_mux = [
-            "mkvmerge", "--no-date", "--output", str(output),
+            "mkvmerge", "--ui-language", "en", "--no-date", "--output", str(output),
             upgrade_path,
             "--language", "0:spa", "--track-name", "0:Castellano sincronizado",
             "--default-track", "0:no", "--compression", "0:none", str(aligned_audio),
@@ -366,12 +366,32 @@ class RedSyncEngine:
         logger.info("[INFO] Muxing verified Spanish audio with upgrade tracks and library subtitles: validation_id=%s.", validation_id)
         logger.debug("[DEBUG] Verified-audio mkvmerge command: %r", command_mux)
         mux_result = subprocess.run(command_mux, check=False, capture_output=True, text=True, timeout=self.timeout, shell=False)
-        if mux_result.returncode != 0 or not output.is_file() or output.stat().st_size <= 0:
-            logger.error("[ERROR] Verified-audio mux failed: validation_id=%s exit_code=%s stderr=%s.", validation_id, mux_result.returncode, (mux_result.stderr or mux_result.stdout or "")[-2000:])
-            raise RuntimeError(f"MKVToolNix mux failed ({mux_result.returncode}): {(mux_result.stderr or mux_result.stdout or '')[-2000:]}")
+        # MKVToolNix returns 1 for warnings after completing the mux, 2 for errors.
+        # Only the known MP3 preamble warning on the original copy is accepted here.
+        import re
+        mux_text = "\n".join((mux_result.stdout or "", mux_result.stderr or ""))
+        warnings = [line.strip() for line in mux_text.splitlines() if line.lstrip().startswith("Warning:")]
+        original_audio_path = str(extraction["output_path"])
+        known_warnings = bool(warnings) and extraction.get("source_codec") == "mp3" and all(
+            original_audio_path in warning and re.search(
+                r"This audio track contains \d+ bytes of invalid data which were skipped before timestamp 00:00:00\.000000000\.",
+                warning,
+            )
+            for warning in warnings
+        )
+        accepted_warning = mux_result.returncode == 1 and known_warnings
+        if mux_result.returncode != 0 and not accepted_warning:
+            logger.error("[ERROR] Verified-audio mux failed: validation_id=%s exit_code=%s output=%s.", validation_id, mux_result.returncode, mux_text[-2000:])
+            raise RuntimeError(f"MKVToolNix mux failed ({mux_result.returncode}): {mux_text[-2000:]}")
+        if not output.is_file() or output.stat().st_size <= 0:
+            raise RuntimeError("MKVToolNix did not create a nonempty candidate")
+        if accepted_warning:
+            logger.warning("[WARNING] MKVToolNix skipped invalid MP3 preamble on original audio: validation_id=%s warnings=%s.", validation_id, warnings)
         logger.info("[INFO] RedSync candidate created for validation id=%s: path=%s size_bytes=%s.", validation_id, output, output.stat().st_size)
         return {
             "command": command_mux,
+            "mux_exit_code": mux_result.returncode,
+            "mux_warnings": warnings,
             "audio_sync_command": command,
             "audio_sync": result,
             "audio_sync_result": sync_result,

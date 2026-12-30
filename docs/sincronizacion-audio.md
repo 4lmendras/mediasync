@@ -29,3 +29,10 @@ FFprobe comprueba las pistas, las dimensiones y los capítulos. MediaSync regist
 Si tamaño y fecha coinciden pero cambian dispositivo o inode, MediaSync compara la huella guardada. Si coincide, continúa. Si difiere o falta la huella de una validación antigua, se necesita una nueva inspección. En el resumen del portal, pulsa **Reinspeccionar fuentes** en una validación que espera revisión. Si está fallida, solicita una nueva desde el catálogo. Si Radarr cambió la ruta, actualiza primero el catálogo.
 
 La lista de validaciones y el contador se actualizan automáticamente cada cinco segundos mientras la página está visible. Una selección o aprobación sigue requiriendo la acción del usuario.
+
+
+## Advertencias de MKVToolNix
+
+MKVToolNix devuelve 0 al terminar sin advertencias, 1 si terminó con advertencias y 2 ante un error. MediaSync acepta el caso conocido de bytes inválidos al inicio de la copia MP3 original, conserva la advertencia en el portal y continúa con las comprobaciones del candidato. Otras advertencias detienen el flujo. Revisa ambas pistas castellanas antes de aprobar la sustitución. La fuente de biblioteca permanece intacta hasta esa aprobación.
+
+Referencia [códigos de salida de mkvmerge](https://mkvtoolnix.download/doc/mkvmerge.html#exit_codes).
