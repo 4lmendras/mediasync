@@ -108,7 +108,7 @@ def _overview_data():
     validations = repo.list_pair_validations(10)
     for validation in validations:
         validation["events"] = repo.list_pair_validation_events(validation["id"])
-    pending_count = sum(v["state"] in {"queued", "inspecting", "awaiting_review", "plan_queued", "planning", "sync_approved", "muxing", "ready_for_approval", "replace_approved", "replacing"} for v in repo.list_pair_validations(500))
+    pending_count = repo.count_active_pair_validations()
     episode_count = sum(len(show["episodes"]) for show in series)
     paired_episode_count = sum(ep["pair_available"] for show in series for ep in show["episodes"])
     return {
@@ -268,6 +268,17 @@ def create_batch(items: list[BatchItem], label: str = ""):
         raise HTTPException(422, "batch must contain at least one item")
     batch_id, jobs = repo.create_batch([CreateJob(**item.model_dump()) for item in items], label)
     return {"batch_id": batch_id, "jobs": [{"id": j.id, "state": j.state.value} for j in jobs]}
+
+
+@app.get("/partials/validations", response_class=HTMLResponse)
+def validation_fragment(request: Request):
+    validations = repo.list_pair_validations(10)
+    for validation in validations:
+        validation["events"] = repo.list_pair_validation_events(validation["id"])
+    return templates.TemplateResponse(request, "_validations.html", {
+        "validations": validations,
+        "replace_enabled": os.getenv("MEDIASYNC_REPLACE_ENABLED", "false").lower() == "true",
+    }, headers={"Cache-Control": "no-store", "X-Pending-Validations": str(repo.count_active_pair_validations())})
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -448,10 +448,6 @@ class SQLiteJobRepository:
             if not row or row["state"] != "awaiting_review":
                 conn.rollback()
                 raise ValueError("only a validation awaiting review can be reinspected")
-            result = json.loads(row["result_json"])
-            if result.get("audio_track_selection"):
-                conn.rollback()
-                raise ValueError("this validation already has an audio track selection report")
             conn.execute(
                 "UPDATE pair_validations SET state='queued',result_json='{}',error=NULL,updated_at=? WHERE id=? AND state='awaiting_review'",
                 (now, validation_id),
@@ -639,6 +635,14 @@ class SQLiteJobRepository:
                 "INSERT INTO pair_validation_events(validation_id,created_at,stage,message,details_json) VALUES(?,?,?,?,?)",
                 (validation_id, now, "failed", str(error)[:500], "{}"),
             )
+
+    def count_active_pair_validations(self):
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM pair_validations WHERE state IN "
+                "('queued','inspecting','awaiting_review','plan_queued','planning','sync_approved',"
+                "'muxing','ready_for_approval','replace_approved','replacing')"
+            ).fetchone()[0]
 
     def list_pair_validations(self, limit=100):
         with self._connect() as conn:

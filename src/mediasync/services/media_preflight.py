@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from mediasync.services.file_identity import media_fingerprint, stat_signature
+
 
 logger = logging.getLogger(__name__)
 
@@ -149,13 +151,19 @@ def inspect_source(source):
         logger.error("[ERROR] Source disappeared before inspection: role=%s.", role)
         report["error"] = "file_disappeared_before_inspection"
         return report
-    initial_signature = (initial_stat.st_dev, initial_stat.st_ino, initial_stat.st_size, initial_stat.st_mtime_ns)
+    initial_signature = stat_signature(initial_stat)
+    try:
+        fingerprint = media_fingerprint(path)
+    except (OSError, RuntimeError) as exc:
+        report["error"] = f"fingerprint_failed: {str(exc)[:500]}"
+        return report
     report.update({
         "available": True,
         "size_bytes": initial_stat.st_size,
         "modified_ns": initial_stat.st_mtime_ns,
         "stat_device": initial_stat.st_dev,
         "stat_inode": initial_stat.st_ino,
+        "content_fingerprint": fingerprint,
     })
     try:
         probe = _run_json(
@@ -192,7 +200,7 @@ def inspect_source(source):
     logger.debug("[DEBUG] Source inspected: role=%s size_bytes=%s audio_tracks=%s subtitle_tracks=%s chapters=%s.", role, report.get("size_bytes"), report.get("audio_stream_count"), report.get("subtitle_stream_count"), report.get("chapter_count"))
     try:
         final_stat = path.stat()
-        final_signature = (final_stat.st_dev, final_stat.st_ino, final_stat.st_size, final_stat.st_mtime_ns)
+        final_signature = stat_signature(final_stat)
         report["stable_during_inspection"] = final_signature == initial_signature
         if not report["stable_during_inspection"]:
             logger.error("[ERROR] Source changed while being inspected: role=%s.", role)

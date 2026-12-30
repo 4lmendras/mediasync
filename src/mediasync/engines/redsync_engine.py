@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from mediasync.services.media_preflight import MEDIA_ROOTS
+from mediasync.services.file_identity import matches_report
 
 
 logger = logging.getLogger(__name__)
@@ -41,9 +42,7 @@ class RedSyncEngine:
         path = Path(path_text).resolve(strict=True)
         if os.path.commonpath((str(root), str(path))) != str(root) or not path.is_file():
             raise PermissionError(f"{role} source is outside its allowed media root")
-        info = path.stat()
-        expected = (report.get("stat_device"), report.get("stat_inode"), report.get("size_bytes"), report.get("modified_ns"))
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != expected:
+        if not matches_report(path, report):
             logger.error("[ERROR] %s source changed since preflight: validation_id=%s.", role.capitalize(), validation_id)
             raise RuntimeError(f"{role} source changed since preflight")
         return str(path)

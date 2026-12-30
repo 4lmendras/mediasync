@@ -1,5 +1,7 @@
 # Adaptador RedSync
 
+Consulta también la [guía del proceso de sincronización](sincronizacion-audio.md).
+
 MediaSync integra la CLI fijada de RedSync `v0.2.2`. La referencia es el [README oficial de esa versión](https://github.com/720pixel/RedSync/blob/v0.2.2/README.md). El contenedor debe mantener esa versión coherente con la ayuda observada del binario; no se deben añadir opciones por intuición.
 
 ## Flujo implementado
@@ -7,7 +9,7 @@ MediaSync integra la CLI fijada de RedSync `v0.2.2`. La referencia es el [README
 1. FFprobe enumera las pistas del archivo de biblioteca y propone la pista castellana por tag `spa`/`es` o título. Si hay una sola coincidencia, se elige; si hay varias, se prefiere AC3 único y luego una única pista predeterminada. Si sigue habiendo duda, la interfaz pide selección manual. La regla de la instancia `library` garantiza que al menos una pista es castellana, aunque el tag pueda faltar o ser erróneo.
 2. FFmpeg extrae únicamente la pista elegida a un archivo temporal MKA con `-c:a copy`; no modifica ni recodifica la fuente. La extracción comprueba firma del archivo, índice y codec. Etiqueta el flujo temporal como `spa`, según la política de la instancia.
 3. Se extrae mediante copia de flujo una pista de referencia del upgrade (primero una pista inglesa única; si no existe, la única predeterminada o la única disponible). RedSync `sync referencia target --dry-run --json --events-json` compara esa pista con el castellano de biblioteca. La interfaz muestra desplazamiento, escala, deriva, número de muestras/anclas, residuo, segmentos y huecos.
-4. El flujo automático inicial acepta mapas con al menos cuatro muestras, un segmento y residuo no superior a `MEDIASYNC_AUDIO_MAX_RESIDUAL_MS` (100 ms por defecto). Escala y desplazamiento no se fijan manualmente: se toman del mapa medido por RedSync. Los pares sin anclas o con residuo excesivo permanecen para revisión manual.
+4. El flujo automático inicial acepta mapas con al menos cuatro muestras, al menos un segmento y residuo no superior a `MEDIASYNC_AUDIO_MAX_RESIDUAL_MS` (100 ms por defecto). Escala y desplazamiento no se fijan manualmente: se toman del mapa medido por RedSync. Los pares sin anclas o con residuo excesivo permanecen para revisión manual.
 5. Tras aprobación web, RedSync vuelve a renderizar el audio castellano usando el mismo par de pistas y guarda el plan verificado. MediaSync exige que la verificación de RedSync pase y que el mapa del render coincida con el revisado. Después MKVToolNix crea un candidato con todas las pistas del upgrade, el audio castellano sincronizado, una copia del castellano original sin sincronizar y los subtítulos de biblioteca. FFprobe comprueba pistas, capítulos, codec, idioma y nombres de ambas versiones castellanas antes de ofrecer el candidato.
 
 La extracción temporal se escribe bajo `var/output/mediasync/pair-validation-<id>/inputs/`; no toca los montajes de origen. El dry-run no crea un MKV final, aunque sí prepara esa pista temporal de trabajo.

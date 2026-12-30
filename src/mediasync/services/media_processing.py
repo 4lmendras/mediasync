@@ -11,6 +11,7 @@ from pathlib import Path
 
 from mediasync.engines.redsync_engine import OUTPUT_ROOT, RedSyncEngine
 from mediasync.services.media_preflight import MEDIA_ROOTS
+from mediasync.services.file_identity import matches_report
 
 logger = logging.getLogger(__name__)
 
@@ -269,12 +270,6 @@ def replace_library_after_approval(validation_id, snapshot, result):
         raise PermissionError("library target parent resolves outside the mounted library root")
 
     original_report = result.get("sources", {}).get("library", {})
-    expected = {
-        "device": original_report.get("stat_device"),
-        "inode": original_report.get("stat_inode"),
-        "size": original_report.get("size_bytes"),
-        "modified_ns": original_report.get("modified_ns"),
-    }
     backup = target.with_name(f".{target.name}.mediasync-backup-{int(validation_id)}")
     temporary = target.with_name(f".{target.name}.mediasync-tmp-{int(validation_id)}")
     # Recover the crash window after moving the original to backup but before installing staged output.
@@ -296,7 +291,7 @@ def replace_library_after_approval(validation_id, snapshot, result):
     if backup.exists():
         raise FileExistsError(f"backup already exists and target is not the approved output: {backup}")
     current = _source_signature(target)
-    if current != expected:
+    if not matches_report(target, original_report):
         logger.error("[ERROR] Library source changed after prevalidation: validation_id=%s target=%s.", validation_id, target)
         raise RuntimeError("library source changed after prevalidation; refusing to replace it")
     original_stat = target.stat()
@@ -312,7 +307,7 @@ def replace_library_after_approval(validation_id, snapshot, result):
             os.fsync(staged_file.fileno())
         if temporary.stat().st_size != output.stat().st_size or _sha256(temporary) != staged["output_sha256"]:
             raise RuntimeError("same-filesystem replacement copy failed verification")
-        if _source_signature(target) != expected:
+        if _source_signature(target) != current:
             raise RuntimeError("library source changed while preparing the replacement")
         logger.debug("[DEBUG] Verified replacement copy is ready: validation_id=%s temporary=%s.", validation_id, temporary)
         os.replace(target, backup)
